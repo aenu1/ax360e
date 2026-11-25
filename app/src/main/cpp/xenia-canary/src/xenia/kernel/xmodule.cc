@@ -107,6 +107,22 @@ object_ref<XModule> XModule::Restore(KernelState* kernel_state,
   XELOGD("XModule {:08X} ({})", module->handle(), module->path());
 
   module->hmodule_ptr_ = hmodule_ptr;
+
+  // Finish the XEX load exactly like the normal boot path does
+  // (KernelState::FinishLoadingUserModule -> UserModule::LoadContinue).
+  // LoadFromFile only loads the headers+image and returns X_STATUS_PENDING;
+  // without LoadContinue the XexModule never commits its base address / import
+  // table, so Module::ContainsAddress fails and every guest ResolveFunction
+  // returns null (LookupModule == 0x0) after a savestate restore, leaving all
+  // restored threads unable to execute. hmodule_ptr_ must be assigned first
+  // because LoadContinue writes the LDR_DATA_TABLE_ENTRY at that guest address.
+  if (module->xex_module()) {
+    auto continue_result = module->LoadContinue();
+    if (XFAILED(continue_result)) {
+      XELOGE("XModule::Restore: LoadContinue failed for {} (code {:08X})", path,
+             continue_result);
+    }
+  }
   return module;
 }
 

@@ -111,6 +111,19 @@ struct X64BackendContext {
   unsigned int flags;
   unsigned int Ox1000;  // constant 0x1000 so we can shrink each tail emitted
                         // add of it by... 2 bytes lol
+  // Savestate 协作停靠字段(与 A64BackendContext 同构,见
+  // a64_backend.h 的注释):guest->host thunk 每次转换把活跃 JIT 寄存器溢出
+  // 到这里;函数入口停靠(kind 2)时 guest 状态已全部同步进 PPCContext,
+  // 无需溢出。rbx/r10-r15 + xmm4-xmm15 是 HIR 值可用的全部寄存器。
+  uint64_t saved_host_lr;
+  uint32_t host_call_depth;
+  std::atomic<uint32_t> savestate_parked;
+  uint32_t savestate_restore_pending;
+  uint32_t savestate_replay_pc;
+  uint32_t savestate_park_kind;
+  void* savestate_park_flag_addr;
+  uint64_t saved_gprs[7];                  // rbx, r10-r15
+  alignas(16) uint8_t saved_vecs[12][16];  // xmm4-xmm15
 };
 constexpr unsigned int DEFAULT_VMX_MXCSR =
     0x8000 |                   // flush to zero
@@ -187,6 +200,30 @@ class X64Backend : public Backend {
   void* LookupXMMConstantAddress(unsigned index) {
     return reinterpret_cast<void*>(emitter_data() + sizeof(vec128_t) * index);
   }
+
+  // Savestate 协作停靠(与 A64Backend 同构,见 a64_backend.h):
+  // 冻结流程置 g_savestate_park_flag,guest 线程在下一个 guest->host thunk
+  // 或 guest 函数入口自停靠;host_call_depth 标记"经 thunk 进入宿主代码"
+  // 的线程(由编排直接挂起,重放导出调用)。
+  static std::atomic<uint32_t> g_savestate_park_flag;
+  static std::atomic<uint32_t> g_savestate_park_gen;
+  static void SavestateParkHost(void* raw_context, uint32_t seen_gen);
+  uint32_t SavestateHostLrToGuestPc(uint64_t host_lr);
+
+  // Backend 协作停靠接口实现。
+  bool supports_savestate_park() const override { return true; }
+  std::atomic<uint32_t>* savestate_park_flag() override {
+    return &g_savestate_park_flag;
+  }
+  std::atomic<uint32_t>* savestate_park_gen() override {
+    return &g_savestate_park_gen;
+  }
+  BackendSavestateThread savestate_thread(void* guest_ctx) override;
+  void savestate_thread_set_parkable(void* guest_ctx) override;
+  uint32_t savestate_host_lr_to_guest_pc(uint64_t host_lr) override {
+    return SavestateHostLrToGuestPc(host_lr);
+  }
+
 #if XE_X64_PROFILER_AVAILABLE == 1
   uint64_t* GetProfilerRecordForFunction(uint32_t guest_address);
 #endif

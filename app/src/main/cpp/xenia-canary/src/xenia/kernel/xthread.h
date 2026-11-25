@@ -505,7 +505,21 @@ class XThread : public XObject, public cpu::Thread {
   }
   void SetCurrentThread();
 
+  // One-shot thaw grace: the first TIMED wait (or delay) of this
+  // thread after a thaw returns TIMEOUT at once (one fast poll iteration for
+  // realignment); later waits use their real timeout. Continuous grace burned
+  // queue-worker threads' work queues at full speed for the whole window and
+  // they exited (observed: audio producers ExTerminateThread(0) right after
+  // restore -> permanent silence).
+  bool consume_thaw_grace() {
+    bool expected = false;
+    return thaw_grace_used_.compare_exchange_strong(expected, true);
+  }
+  void reset_thaw_grace() { thaw_grace_used_.store(false); }
+
  protected:
+  std::atomic<bool> thaw_grace_used_{false};
+
   bool AllocateStack(uint32_t size);
   void FreeStack();
   void InitializeGuestObject();
@@ -513,11 +527,21 @@ class XThread : public XObject, public cpu::Thread {
   void DeliverAPCs();
   void RundownAPCs();
 
-  xe::threading::WaitHandle* GetWaitHandle() override { return thread_.get(); }
+  // Threads restored from a savestate with is_running=false have no
+  // host thread at all; NT semantics make a terminated thread object
+  // permanently signaled, so a permanently-set event stands in for the dead
+  // host thread in waits (a null GetWaitHandle would block joiners forever).
+  xe::threading::WaitHandle* GetWaitHandle() override {
+    return thread_ ? static_cast<xe::threading::WaitHandle*>(thread_.get())
+                   : static_cast<xe::threading::WaitHandle*>(
+                         terminated_event_.get());
+  }
 
   CreationParams creation_params_ = {0};
 
   std::vector<object_ref<XMutant>> pending_mutant_acquires_;
+
+  std::unique_ptr<xe::threading::Event> terminated_event_;
 
   uint32_t thread_id_ = 0;
   uint32_t tls_static_address_ = 0;

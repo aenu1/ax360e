@@ -9,6 +9,8 @@
 
 #include <cwctype>
 
+#include <atomic>
+
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 
 #include "xenia/base/atomic.h"
@@ -664,10 +666,25 @@ void RtlLeaveCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
     XELOGE("Null critical section in RtlLeaveCriticalSection!");
     return;
   }
-  assert_true(cs->owning_thread == XThread::GetCurrentThread()->guest_object());
+  // After a savestate restore the replayed thread may leave a
+  // critical section whose owner/recursion bookkeeping came from the save;
+  // the release asserts killed the process here. Tolerate and repair.
+  auto* current = XThread::GetCurrentThread();
+  const uint32_t cur_handle = current->guest_object();
+  if (!(cs->owning_thread == cur_handle)) {
+    static std::atomic<uint32_t> warned_{0};
+    if (warned_.fetch_add(1) < 8) {
+      XELOGW("RtlLeaveCriticalSection: cs {:08X} owned by {:08X}; repairing",
+             cs.guest_address(), cs->owning_thread.m_ptr.value);
+    }
+    cs->owning_thread = cur_handle;
+    cs->recursion_count = 1;
+  }
 
   // Drop recursion count - if it isn't zero we still have the lock.
-  assert_true(cs->recursion_count > 0);
+  if (cs->recursion_count <= 0) {
+    cs->recursion_count = 1;
+  }
   if (--cs->recursion_count != 0) {
     assert_true(cs->recursion_count >= 0);
 

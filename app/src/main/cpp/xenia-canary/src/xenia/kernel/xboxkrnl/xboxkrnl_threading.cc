@@ -1165,6 +1165,104 @@ dword_result_t NtSignalAndWaitForSingleObjectEx_entry(dword_t signal_handle,
   }
   return result;
 }
+/*
+        dword_result_t NtSignalAndWaitForSingleObjectEx_entry(dword_t signal_handle,
+                                                              dword_t wait_handle,
+                                                              dword_t wait_mode,
+                                                              dword_t alertable,
+                                                              lpqword_t timeout_ptr) {
+            X_STATUS result = X_STATUS_SUCCESS;
+            // pre-lock for these two handle lookups
+            global_critical_region::mutex().lock();
+
+            auto signal_object = kernel_state()->object_table()->LookupObject<XObject>(
+                    signal_handle, true);
+            auto wait_object =
+                    kernel_state()->object_table()->LookupObject<XObject>(wait_handle, true);
+            global_critical_region::mutex().unlock();
+            if (signal_object && wait_object) {
+                uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
+#if defined(__ANDROID__)
+                // Fix (z139, ACE6 black-screen): the main thread runs a producer/consumer
+                // handshake — release the audio mutant (F8000090) then wait for the
+                // worker's reply event (F8000094). If the worker entered its blocked
+                // hold-lock-sleep state the reply never comes (main thread frozen,
+                // DRAW stalls at 1; XenDroid runs the same protocol at ~1096
+                // notifications/sec and never hits the race). Slice the infinite wait;
+                // after a generous budget synthesize one reply so the producer loop
+                // resumes — the game re-feeds the worker and recovers on its own.
+                const bool handshake_wait =
+                        signal_object->type() == XObject::Type::Mutant &&
+                        wait_object->type() == XObject::Type::Event &&
+                        (!timeout_ptr || timeout == 0);
+                static std::atomic<uint32_t> sw_diag_budget_{40};
+                if (sw_diag_budget_.load() > 0 && sw_diag_budget_.fetch_sub(1) > 0) {
+                    XELOGI("SW_DIAG: sig={:08X}({}) wait={:08X}({}) timeout_ptr={} timeout={:016X}",
+                           uint32_t(signal_handle), int(signal_object->type()),
+                           uint32_t(wait_handle), int(wait_object->type()),
+                           timeout_ptr ? 1 : 0, timeout);
+                }
+                if (handshake_wait) {
+                    // (z141) XObject::TimeoutTicksToMs treats POSITIVE values as
+                    // milliseconds and NEGATIVE values as relative 100ns ticks. The old
+                    // kSlice3s = 30000000 therefore meant 30000000ms (~8.3 HOURS), so the
+                    // intended 3s slice never fired: both handshake threads (ACE6 thid
+                    // 06/11 dead-waiting on reply event F8000094 after the producer
+                    // entered its new phase, xe.log xf7) stayed wedged until process
+                    // kill and "synthesizing reply" never appeared. Pass the slice as
+                    // negative ticks so it converts to a true 3000ms timeout.
+                    // (z142) shrink the stuck window from 3s to 200ms: every wedge froze
+                    // the game for the full slice before rescue (user-visible stutter,
+                    // 32 rescues/100s in xf8). Normal handshakes complete in <2ms
+                    // (XenDroid sustains ~1096/s), so 200ms still has a 100x margin.
+                    constexpr uint64_t kStuckSlice =
+                            static_cast<uint64_t>(int64_t{-2000000});  // -200ms relative ticks
+                    uint64_t slice = kStuckSlice;
+                    result = XObject::SignalAndWait(signal_object.get(), wait_object.get(),
+                                                    3, wait_mode, alertable, &slice);
+                    if (result == X_STATUS_TIMEOUT) {
+                        static std::atomic<uint32_t> reply_rescue_budget_{50000};
+                        if (reply_rescue_budget_.load() > 0 &&
+                            reply_rescue_budget_.fetch_sub(1) > 0) {
+                            // (z142) throttle the rescue log or a 5/s rescue rate floods xe.log.
+                            static std::atomic<uint32_t> rescue_log_budget_{20};
+                            static std::atomic<uint32_t> rescue_total_{0};
+                            uint32_t rescue_n = ++rescue_total_;
+                            if (rescue_log_budget_.fetch_sub(1) > 0 ||
+                                (rescue_n % 500) == 0) {
+                                XELOGW(
+                                        "NtSignalAndWaitForSingleObjectEx: reply event {:08X} never "
+                                        "signaled after 200ms (rescue #{}) — synthesizing reply to "
+                                        "revive the producer loop",
+                                        uint32_t(wait_handle), rescue_n);
+                            }
+                            if (auto reply_event = dynamic_cast<XEvent*>(wait_object.get())) {
+                                reply_event->Set(0, false);
+                                result = X_STATUS_SUCCESS;
+                            }
+                        }
+                    }
+                } else {
+                    result = XObject::SignalAndWait(signal_object.get(), wait_object.get(),
+                                                    3, wait_mode, alertable,
+                                                    timeout_ptr ? &timeout : nullptr);
+                }
+#else
+                result = XObject::SignalAndWait(signal_object.get(), wait_object.get(), 3,
+                                    wait_mode, alertable,
+                                    timeout_ptr ? &timeout : nullptr);
+#endif
+            } else {
+                result = X_STATUS_INVALID_HANDLE;
+            }
+
+            if (alertable) {
+                if (result == X_STATUS_USER_APC) {
+                    xeProcessUserApcs(nullptr);
+                }
+            }
+            return result;
+        }*/
 DECLARE_XBOXKRNL_EXPORT3(NtSignalAndWaitForSingleObjectEx, kThreading,
                          kImplemented, kBlocking, kHighFrequency);
 

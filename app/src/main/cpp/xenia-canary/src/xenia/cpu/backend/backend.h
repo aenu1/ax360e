@@ -10,6 +10,8 @@
 #ifndef XENIA_CPU_BACKEND_BACKEND_H_
 #define XENIA_CPU_BACKEND_BACKEND_H_
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 
 #include "xenia/cpu/backend/machine_info.h"
@@ -41,6 +43,24 @@ class CodeCache;
 using GuestTrampolineProc = void (*)(ppc::PPCContext* context, void* userarg1,
                                      void* userarg2);
 using SimpleGuestTrampolineProc = void (*)(ppc::PPCContext*);
+
+// Savestate 协作停靠的线程侧状态(经 Backend 虚接口暴露,emulator/
+// xthread 的冻结编排对后端无关)。所有指针指向该线程 BackendContext 内的
+// 字段;saved_gprs/saved_vecs 是 guest->host thunk 每次转换时溢出的活跃
+// JIT 寄存器(恢复时重载)。
+struct BackendSavestateThread {
+  std::atomic<uint32_t>* parked = nullptr;      // 1 = 停靠在 SavestateParkHost
+  uint32_t* host_call_depth = nullptr;          // >0 = 经 thunk 进入宿主代码中
+  uint32_t* park_kind = nullptr;                // 1 = thunk 停靠, 2 = 函数入口
+  uint32_t* replay_pc = nullptr;                // 恢复时重入的 guest PC
+  uint64_t* saved_host_lr = nullptr;            // thunk 返回地址(映射回 guest)
+  void** park_flag_addr = nullptr;              // null = 该线程永不停靠(宿主 worker)
+  uint32_t* restore_pending = nullptr;          // 恢复后首次进 guest 时重载寄存器
+  uint64_t* saved_gprs = nullptr;               // 7 个
+  uint8_t* saved_vecs = nullptr;                // saved_vec_count * 16
+  size_t saved_vec_count = 0;
+};
+
 class Backend {
  public:
   explicit Backend();
@@ -49,6 +69,22 @@ class Backend {
   Processor* processor() const { return processor_; }
   const MachineInfo* machine_info() const { return &machine_info_; }
   CodeCache* code_cache() const { return code_cache_; }
+
+  // Savestate 协作停靠支持(A64 与 X64 实现)。不支持时冻结编排回退
+  // 到旧的挂起+步进路径。
+  virtual bool supports_savestate_park() const { return false; }
+  virtual std::atomic<uint32_t>* savestate_park_flag() { return nullptr; }
+  virtual std::atomic<uint32_t>* savestate_park_gen() { return nullptr; }
+  // 取某线程后端上下文里的停靠字段;guest_ctx 是 PPCContext*。
+  virtual BackendSavestateThread savestate_thread(void* guest_ctx) {
+    return {};
+  }
+  // 允许该 guest 线程停靠(设置 park_flag_addr;宿主 worker 保持 null)。
+  virtual void savestate_thread_set_parkable(void* guest_ctx) {}
+  // 把 thunk 捕获的宿主返回地址映射回 guest PC(0 = 无法解析)。
+  virtual uint32_t savestate_host_lr_to_guest_pc(uint64_t host_lr) {
+    return 0;
+  }
 
   virtual bool Initialize(Processor* processor);
 

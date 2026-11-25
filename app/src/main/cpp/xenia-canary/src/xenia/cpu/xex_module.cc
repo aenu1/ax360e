@@ -530,7 +530,15 @@ int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
     return 0;
   }
 
-  memory()->LookupHeap(base_address_)->Reset();
+  // Clear only this module's footprint. The old whole-heap Reset()
+  // wiped the page-table tracking of every OTHER module sharing the heap
+  // (titles loading a secondary xex, e.g. FIFA 13/14/15 at 0x89700000, wiped
+  // default.xex's): the host memory stayed live so the game kept running,
+  // but savestates silently dropped every untracked module page and
+  // restores came back with file-initial (zeroed) globals - post-restore
+  // guest NULL crashes across all threads.
+  memory()->LookupHeap(base_address_)
+      ->ResetRange(base_address_, xex_security_info()->image_size);
 
   aes_decrypt_buffer(
       key, reinterpret_cast<const uint8_t*>(xex_security_info()->aes_key), 16,
@@ -569,7 +577,13 @@ int XexModule::ReadImageUncompressed(const void* xex_addr, size_t xex_length) {
   const uint32_t exe_length =
       static_cast<uint32_t>(xex_length - xex_header()->header_size);
 
-  uint32_t uncompressed_size = exe_length;
+  // exe_length is the raw byte size only; the virtual footprint
+  // (security info image_size) can exceed it (BSS-ish tails). Reserve the
+  // full footprint so every loader-written page is heap-tracked and
+  // savestate-covered - see the matching comment in
+  // ReadImageBasicCompressed.
+  uint32_t uncompressed_size =
+      std::max(exe_length, xex_security_info()->image_size);
   bool alloc_result =
       memory()
           ->LookupHeap(base_address_)
@@ -638,6 +652,12 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr,
 
     total_size += desc.page_count * heap->page_size();
   }
+  // The security page descriptors only cover the signed portion of
+  // the image; section footprints can extend past it. Reserve the full image
+  // footprint so every loader-written page is heap-tracked (and therefore
+  // savestate-covered). NOTE: image_size() recomputes the descriptor total -
+  // use the security info's image_size field, the true virtual footprint.
+  total_size = std::max(total_size, xex_security_info()->image_size);
 
   // Allocate in-place the XEX memory.
   bool alloc_result = heap->AllocFixed(

@@ -34,6 +34,12 @@ class XTimer : public XObject {
                     uint32_t routine_arg, bool resume);
   X_STATUS Cancel();
 
+  // savestate support: without it timers are skipped on save and
+  // guest code keeps dangling handles after a restore.
+  bool Save(ByteStream* stream) override;
+  static object_ref<XTimer> Restore(KernelState* kernel_state,
+                                    ByteStream* stream);
+
  protected:
   xe::threading::WaitHandle* GetWaitHandle() override { return timer_.get(); }
 
@@ -44,6 +50,17 @@ class XTimer : public XObject {
   XThread* callback_thread_ = nullptr;
   uint32_t callback_routine_ = 0;
   uint32_t callback_routine_arg_ = 0;
+
+  // Arming core shared by SetTimer and Restore; caller holds
+  // timer_lock_ and has set callback_thread_.
+  bool ArmLocked(int64_t due_time, uint32_t period_ms);
+
+  // Savestate: remember the setup so the timer can be re-armed on
+  // restore.
+  uint32_t timer_type_ = 0;
+  bool armed_ = false;
+  int64_t armed_due_time_ = 0;
+  uint32_t armed_period_ms_ = 0;
 };
 
 }  // namespace kernel

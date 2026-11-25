@@ -226,6 +226,20 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   if (!base_path.empty()) {
     parent_entry = !root_entry ? ResolvePath(base_path)
                                : root_entry->ResolvePath(base_path);
+    // (Windows 修复) 父目录恰好是设备根但少了尾斜杠时(如读档用绝对路径
+    // \Device\Content\3\LINKDATA.BIN 重开,拆出的父目录 \Device\Content\3
+    // 匹配不上带尾斜杠的挂载路径 \Device\Content\3\;ResolvePath 又会
+    // canonicalize 掉尾斜杠),直接按挂载路径取设备根条目。否则返回
+    // C000003A,游戏数据(LINKDATA.BIN 等)读不出、读档后场景黑屏。
+    if (!parent_entry && !root_entry) {
+      for (const auto& device : devices_) {
+        const auto& mount_path = device->mount_path();
+        if (mount_path == base_path || mount_path == base_path + "\\") {
+          parent_entry = device->ResolvePath("");
+          break;
+        }
+      }
+    }
     if (!parent_entry) {
       *out_action = FileAction::kDoesNotExist;
       return X_STATUS_OBJECT_PATH_NOT_FOUND;

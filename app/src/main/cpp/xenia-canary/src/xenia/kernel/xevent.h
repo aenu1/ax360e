@@ -45,6 +45,9 @@ class XEvent : public XObject {
   static object_ref<XEvent> Restore(KernelState* kernel_state,
                                     ByteStream* stream);
 
+  // diagnostic: is the host event currently signaled?
+  bool IsHostSignaled() const { return host_signaled_; }
+
  protected:
   xe::threading::WaitHandle* GetWaitHandle() override { return event_.get(); }
   void WaitCallback() override;

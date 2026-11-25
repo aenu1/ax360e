@@ -45,7 +45,18 @@ AudioSystem::AudioSystem(cpu::Processor* processor)
     : memory_(processor->memory()),
       processor_(processor),
       worker_running_(false) {
-  std::memset(clients_, 0, sizeof(clients_));
+  // (Windows 修复) 不能 memset 整个 clients_:其中的 std::mutex 已随成员
+  // 默认构造初始化,整体零化会破坏其内部 _Type/_Count(调试版 try_lock
+  // 触发 Thrd_abort "trylock not supported by mutex" 直接 abort;恢复
+  // 流程的 UnregisterClient 依赖 try_lock,实测 100% 触发)。只清 POD 字段。
+  for (auto& client : clients_) {
+    client.driver = nullptr;
+    client.next_pump_us = 0;
+    client.callback = 0;
+    client.callback_arg = 0;
+    client.wrapped_callback_arg = 0;
+    client.in_use = false;
+  }
 
   for (size_t i = 0; i < kMaximumClientCount; ++i) {
     client_semaphores_[i] =
@@ -102,6 +113,15 @@ void AudioSystem::WorkerThreadMain() {
   // a host output slot is free, otherwise it is dropped (the host queue
   // is full, so it is already well buffered).
   while (worker_running_) {
+    // Check the pause flag at the top of every iteration so the
+    // worker acknowledges Pause() promptly, even after long NanoSleepPrecise
+    // pacing or a guest callback execution further below.
+    if (paused_) {
+      pause_fence_.Signal();
+      xe::threading::Wait(resume_event_.get(), false);
+      continue;
+    }
+
     const uint64_t now = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
@@ -307,12 +327,53 @@ void AudioSystem::SubmitFrame(size_t index, float* samples) {
 void AudioSystem::UnregisterClient(size_t index) {
   SCOPE_profile_cpu_f("apu");
 
+  // (Windows 诊断) MSVC 调试版 try_lock 会对 _Type==0 的互斥量直接
+  // Thrd_abort("trylock not supported by mutex")。打印原始字节定位
+  // clients_ 状态被谁破坏(struct 头 32B 后跟 std::mutex)。
+  {
+    const auto* raw = reinterpret_cast<const uint64_t*>(&clients_[index]);
+    XELOGI(
+        "audio: UnregisterClient({}) client@{:p} qwords {:016X} {:016X} "
+        "{:016X} {:016X} {:016X} {:016X}",
+        index, static_cast<const void*>(raw), raw[0], raw[1], raw[2], raw[3],
+        raw[4], raw[5]);
+  }
+
+  XELOGD("audio: UnregisterClient({}) acquiring global lock", index);
   auto global_lock = global_critical_region_.Acquire();
   assert_true(index < kMaximumClientCount);
 
-  std::lock_guard<std::mutex> guard(clients_[index].lock);
+  XELOGD("audio: UnregisterClient({}) locking client mutex", index);
+  // The worker holds this client mutex while running a guest audio
+  // callback. During savestate freeze the worker can be suspended while still
+  // holding it (AudioSystem::Pause gives up on the fence after 2s and relies
+  // on thread suspension), so a blocking lock here deadlocks the restore
+  // forever: the restore thread holds the global lock and waits for the client
+  // lock, while the suspended owner can never release it. Poll try_lock with
+  // a bounded timeout and, if the worker is frozen mid-callback, leak the
+  // entry instead of hanging - the old driver stays alive so the thawed
+  // worker keeps a valid object, and the guest heap is rebuilt wholesale by
+  // the memory restore anyway (so skipping SystemHeapFree is harmless).
+  std::unique_lock<std::mutex> guard(clients_[index].lock, std::defer_lock);
+  bool locked = false;
+  for (int attempt = 0; attempt < 50 && !locked; ++attempt) {
+    locked = guard.try_lock();
+    if (!locked) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  if (!locked) {
+    XELOGW(
+        "audio: UnregisterClient({}) client mutex held by the frozen audio "
+        "worker (mid guest callback); leaking client entry to avoid a "
+        "savestate restore deadlock",
+        index);
+    return;
+  }
 
+  XELOGD("audio: UnregisterClient({}) destroying driver", index);
   DestroyDriver(clients_[index].driver);
+  XELOGD("audio: UnregisterClient({}) driver destroyed", index);
   memory()->SystemHeapFree(clients_[index].wrapped_callback_arg);
   clients_[index].driver = nullptr;
   clients_[index].callback = 0;
@@ -355,8 +416,11 @@ bool AudioSystem::Save(ByteStream* stream) {
     stream->Write(client.wrapped_callback_arg);
   }
 
+  // XMA decoder host state (register file + context bitmap).
+  xma_decoder_->Save(stream);
   return true;
 }
+
 
 bool AudioSystem::Restore(ByteStream* stream) {
   if (stream->Read<uint32_t>() != kAudioSaveSignature) {
@@ -372,6 +436,8 @@ bool AudioSystem::Restore(ByteStream* stream) {
     auto& client = clients_[id];
 
     // Reset the semaphore and recreate the driver ourselves.
+    XELOGD("audio: Restore client {} (id {}), driver={:p}", i, id,
+           (void*)client.driver);
     if (client.driver) {
       UnregisterClient(id);
     }
@@ -385,10 +451,22 @@ bool AudioSystem::Restore(ByteStream* stream) {
 
     auto client_semaphore = client_semaphores_[id].get();
     auto ret = client_semaphore->Release(kMaximumQueuedFrames, nullptr);
-    assert_true(ret);
+    // If UnregisterClient took the leak path above (worker frozen
+    // mid-callback holding the client mutex), the semaphore was never drained
+    // and is already at/near its limit - Release returns false. That is
+    // harmless here (the queue is full either way), so don't trap.
+    if (!ret) {
+      XELOGD(
+          "audio: Restore client {} semaphore Release returned false "
+          "(likely already full after an unregistered-client leak)",
+          id);
+    }
 
     AudioDriver* driver = nullptr;
+    XELOGD("audio: Restore creating driver for client {}", id);
     auto status = CreateDriver(id, client_semaphore, &driver);
+    XELOGD("audio: Restore created driver for client {} status {:08X}", id,
+           status);
     if (XFAILED(status)) {
       XELOGE(
           "AudioSystem::Restore - Call to CreateDriver failed with status "
@@ -401,22 +479,76 @@ bool AudioSystem::Restore(ByteStream* stream) {
     client.driver = driver;
   }
 
+  // XMA decoder host state - must match Save's order.
+  if (!xma_decoder_->Restore(stream)) {
+    XELOGE("AudioSystem::Restore - XMA decoder restore failed");
+    return false;
+  }
+
   return true;
 }
 
-void AudioSystem::Pause() {
+bool AudioSystem::Pause() {
   if (paused_) {
-    return;
+    return true;
   }
   paused_ = true;
 
   pending_work_event_->Set();
-  // (ax360e) Bounded wait: the worker parks itself at its next wait
-  // checkpoint thanks to paused_, the fence only makes the pause prompt. If
-  // the worker is stuck inside a guest callback (observed: Plants' audio
-  // poller waiting on a guest event) the fence never fires and an unbounded
-  // wait would hang the caller (the Android main thread -> ANR).
-  pause_fence_.WaitFor(std::chrono::milliseconds(1000));
+  // Wait generously - while we wait the guest threads are still
+  // RUNNING, so a worker mid-guest-callback can complete and reach the fence;
+  // proceeding with it still inside guest code would wedge it against the
+  // about-to-be-frozen guests forever. Only after 15s fall back to a direct
+  // suspension of the worker.
+  const bool audio_quiesced =
+      pause_fence_.WaitFor(std::chrono::milliseconds(3000));
+  if (!audio_quiesced) {
+    XELOGW("AudioSystem::Pause: worker didn't reach the pause fence in 3s "
+           "(likely inside a guest callback)");
+    // Fall back to a DIRECT suspension of the worker: it is
+    // blocked inside a guest callback (e.g. waiting on an event the
+    // restored state never re-signals after a load) and will never reach
+    // the fence. Suspending it there is safe - it is blocked, not mutating
+    // state - and keeps the pause/savestate machinery usable; aborting
+    // instead wedges every later pause ("did not quiesce" forever, the
+    // menu stops pausing the game). Host Suspend/Resume are refcounted, so
+    // the guest freeze's own suspend/thaw of this thread composes with
+    // this one, and Resume() below releases it.
+    auto* host_thread = worker_thread_ ? worker_thread_->thread() : nullptr;
+    if (host_thread && host_thread->Suspend(nullptr)) {
+      // suspended_interrupted_pc 只在 Android(POSIX 信号暂停)上
+      // 存在;Windows 用 Win32 SuspendThread,无中断 PC 可报。
+#if XE_PLATFORM_AX360E
+      XELOGW("AudioSystem::Pause: worker force-suspended at host pc {:016X}",
+             host_thread->suspended_interrupted_pc());
+#else
+      XELOGW("AudioSystem::Pause: worker force-suspended");
+#endif
+      worker_force_suspended_ = true;
+    } else {
+      // The worker may reach the fence right after our timeout and
+      // park on resume_event_; clearing paused_ alone would leave it
+      // stranded (Resume() early-returns on !paused_). Always release the
+      // event.
+      paused_ = false;
+      resume_event_->Set();
+      return false;
+    }
+  }
+  const bool xma_ok = xma_decoder_->Pause();
+  // Pause the output drivers too: with the PCM stream stopped the
+  // audio timeline freezes alongside the frozen guest clock, so FMV A/V
+  // sync survives the pause (an unstopped stream drains, underruns and
+  // desynchronizes the game's media clock on resume).
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    for (size_t i = 0; i < kMaximumClientCount; ++i) {
+      if (clients_[i].driver) {
+        clients_[i].driver->Pause();
+      }
+    }
+  }
+  return xma_ok;
 
   xma_decoder_->Pause();
 }
@@ -427,9 +559,28 @@ void AudioSystem::Resume() {
   }
   paused_ = false;
 
+  // Resume the output drivers first so the stream is live before
+  // the worker starts filling it again.
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    for (size_t i = 0; i < kMaximumClientCount; ++i) {
+      if (clients_[i].driver) {
+        clients_[i].driver->Resume();
+      }
+    }
+  }
+
   resume_event_->Set();
 
   xma_decoder_->Resume();
+
+  // Release the fallback suspension taken in Pause().
+  if (worker_force_suspended_) {
+    worker_force_suspended_ = false;
+    if (worker_thread_) {
+      worker_thread_->thread()->Resume(nullptr);
+    }
+  }
 }
 
 }  // namespace apu

@@ -10,6 +10,7 @@
 #ifndef XENIA_CPU_BACKEND_A64_A64_BACKEND_H_
 #define XENIA_CPU_BACKEND_A64_A64_BACKEND_H_
 
+#include <atomic>
 #include <memory>
 
 #include "xenia/base/bit_map.h"
@@ -84,6 +85,29 @@ struct A64BackendContext {
   // bit 1 = got reserve
   unsigned int flags;
   unsigned int Ox1000;  // constant 0x1000
+#if XE_PLATFORM_AX360E
+  // Savestate register spill area. The guest-to-host thunk stores
+  // the live JIT register state here on every transition so a savestate can
+  // serialize threads without a host stack walker; the host-to-guest thunk
+  // reloads it once after a restore (savestate_restore_pending).
+  uint64_t saved_host_lr;
+  uint64_t saved_thunk_args[3];  // x0(target), x1(arg0), x2(arg1) at entry
+  uint32_t host_call_depth;
+  std::atomic<uint32_t> savestate_parked;  // 1 while parked in host code
+  uint32_t savestate_restore_pending;      // reload regs on next guest entry
+  uint32_t savestate_replay_pc;            // guest PC to re-execute
+  // Which safe point the thread parked at:
+  //   1 = guest->host thunk (needs saved_gprs/saved_vecs reloaded on restore,
+  //       replay PC derived from saved_host_lr),
+  //   2 = guest function entry (guest state is fully synchronized into the
+  //       PPCContext here, replay PC is savestate_replay_pc, no reg reload).
+  uint32_t savestate_park_kind;
+  // Pointer to A64Backend::g_savestate_park_flag, cached so the per-function
+  // entry park check is a cheap x19-relative load instead of a 64-bit mov.
+  void* savestate_park_flag_addr;
+  uint64_t saved_gprs[7];                  // x22..x28
+  alignas(16) uint8_t saved_vecs[28][16];  // v4..v31
+#endif
 };
 
 // Default FPCR for FPU mode (round to nearest, no flush to zero).
@@ -141,6 +165,23 @@ class A64Backend : public Backend {
   bool PopulatePseudoStacktrace(GuestPseudoStackTrace* st) override;
 
   void RecordMMIOExceptionForGuestInstruction(void* host_address);
+
+#if XE_PLATFORM_AX360E
+  // Savestate support: set to request every guest thread to park at
+  // its next guest-to-host thunk entry (see SavestateParkHost).
+  static std::atomic<uint32_t> g_savestate_park_flag;
+  // Generation of the current freeze. Incremented when the park flag
+  // is set and again when it is cleared; a thread that read flag=1 of an old
+  // generation and reaches SavestateParkHost after the thaw returns
+  // immediately instead of stranding itself.
+  static std::atomic<uint32_t> g_savestate_park_gen;
+  // Called by the guest-to-host thunk (with x0 = PPCContext*) when the park
+  // flag is set; marks the thread parked and suspends it until resumed.
+  static void SavestateParkHost(void* raw_context, uint32_t seen_gen);
+  // Maps a host LR captured at a guest-to-host transition back to the guest
+  // PC to replay on restore; 0 if it cannot be resolved.
+  uint32_t SavestateHostLrToGuestPc(uint64_t host_lr);
+#endif
 
  private:
   static bool ExceptionCallbackThunk(Exception* ex, void* data);

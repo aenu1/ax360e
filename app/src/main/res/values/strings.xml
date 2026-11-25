@@ -1,6 +1,18 @@
 <resources>
     <string name="app_name">aX360e Free</string>
 
+    <string name="save_state">Save State</string>
+    <string name="load_state">Load State</string>
+    <string name="delete_state">Delete State</string>
+    <string name="slot">Slot</string>
+    <string name="empty">Empty</string>
+    <string name="saving">Saving...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Pausing...</string>
+    <string name="resuming">Resuming...</string>
+    <string name="frozen">Frozen</string>
+    <string name="failed">Failed</string>
+
     <string name="console_settings">Console Settings</string>
     <string name="xbox_settings">Xbox Settings</string>
     <string name="xbox_settings_profiles_hint">Gamertags: create, rename, delete and sign-in on boot</string>

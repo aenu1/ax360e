@@ -145,6 +145,13 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   void ClearCaches() override;
 
+  // Savestate: Save appends a Vulkan trailer (a version marker for
+  // future backend fields); Restore destroys the current frame's pipelines
+  // and bindings and rebuilds them from the restored state via the deferred
+  // CP-worker cache clear (see the .cc).
+  bool Save(ByteStream* stream) override;
+  bool Restore(ByteStream* stream) override;
+
   void TracePlaybackWroteMemory(uint32_t base_ptr, uint32_t length) override;
 
   void InitializeShaderStorage(

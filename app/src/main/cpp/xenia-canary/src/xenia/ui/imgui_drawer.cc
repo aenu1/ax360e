@@ -10,6 +10,7 @@
 #include "xenia/ui/imgui_drawer.h"
 
 #include <cfloat>
+#include <typeinfo>
 #include <cstring>
 #include <ranges>
 
@@ -91,6 +92,20 @@ ImGuiDrawer::~ImGuiDrawer() {
     ImGui::DestroyContext(internal_state_);
     internal_state_ = nullptr;
   }
+}
+
+std::string ImGuiDrawer::DebugDialogTypeNames() const {
+  std::string names;
+  for (const ImGuiDialog* dialog : dialogs_) {
+    if (!names.empty()) {
+      names += ", ";
+    }
+    names += typeid(*dialog).name();
+    if (dialog->IsClosing()) {
+      names += "(closing)";
+    }
+  }
+  return names;
 }
 
 void ImGuiDrawer::AddDialog(ImGuiDialog* dialog) {

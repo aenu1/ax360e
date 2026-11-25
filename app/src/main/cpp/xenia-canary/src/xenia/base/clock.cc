@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <atomic>
+
 #include "xenia/base/clock.h"
 
 #include <mutex>
@@ -39,6 +41,17 @@ double guest_time_scalar_ = 1.0;
 uint64_t guest_tick_frequency_ = Clock::host_tick_frequency_platform();
 // Base FILETIME of the guest system from app start.
 uint64_t guest_system_time_base_ = Clock::QueryHostSystemTime();
+
+// Guest clock freeze (menu pause): see Clock::PauseGuestClock.
+static std::atomic<bool> guest_clock_paused_{false};
+// Guest interrupt time = host interrupt time minus this offset.
+// The offset absorbs (a) host time elapsed while the guest clock is paused
+// (menu pause / savestate freezes - folded in on resume) and (b) savestate
+// rewinds, so KeQueryInterruptTime-based guest deadlines (the XDK D3D GPU
+// hang watchdog among them) never see the freeze or the save->load gap.
+static std::atomic<uint64_t> guest_interrupt_offset_{0};
+// Host interrupt time captured when the pause began (pause-fold anchor).
+static uint64_t guest_interrupt_pause_start_ = 0;
 
 std::pair<uint64_t, uint64_t> guest_system_time_ratio_ =
     []() -> std::pair<uint64_t, uint64_t> {
@@ -107,6 +120,11 @@ uint64_t UpdateGuestClock() {
                                    ? host_tick_count - last_host_tick_count_
                                    : 0;
     last_host_tick_count_ = host_tick_count;
+    // While the guest clock is paused (menu pause), discard the
+    // elapsed host time so the guest clock does not jump on resume.
+    if (guest_clock_paused_.load(std::memory_order_relaxed)) {
+      return last_guest_tick_count_;
+    }
     uint64_t guest_tick_delta =
         host_tick_delta * guest_tick_ratio_.first / guest_tick_ratio_.second;
     last_guest_tick_count_ += guest_tick_delta;
@@ -147,6 +165,68 @@ uint64_t Clock::QueryHostTickCount() {
 }
 
 double Clock::guest_time_scalar() { return guest_time_scalar_; }
+
+void Clock::PauseGuestClock() {
+  guest_interrupt_pause_start_ = Clock::QueryHostInterruptTime();
+  guest_clock_paused_.store(true);
+}
+
+bool Clock::SaveGuestClockTicks(uint64_t* out_ticks, uint64_t* out_irq) {
+  if (cvars::clock_no_scaling) {
+    // Host-driven; nothing accumulated to rewind.
+    return false;
+  }
+  {
+    std::lock_guard<tick_mutex_type> lock(tick_mutex_);
+    *out_ticks = last_guest_tick_count_;
+  }
+  *out_irq = Clock::QueryGuestInterruptTime();
+  return true;
+}
+
+bool Clock::RestoreGuestClockTicks(uint64_t ticks, uint64_t interrupt_time) {
+  if (cvars::clock_no_scaling) {
+    return false;
+  }
+  // Rewind the accumulated guest ticks and the interrupt-time base to the
+  // save-time values; reset the host baselines so the next update continues
+  // smoothly from there (no jump in either direction). Callers hold the
+  // guests frozen (and the clock paused) while this runs.
+  {
+    std::lock_guard<tick_mutex_type> lock(tick_mutex_);
+    last_guest_tick_count_ = ticks;
+    last_host_tick_count_ = Clock::QueryHostTickCount();
+  }
+  guest_interrupt_offset_.store(
+      Clock::QueryHostInterruptTime() - interrupt_time,
+      std::memory_order_relaxed);
+  // The resume path folds (now - pause_start) into the offset; re-anchor the
+  // pause so the freeze duration spent before this rewind is not folded in.
+  guest_interrupt_pause_start_ = Clock::QueryHostInterruptTime();
+  return true;
+}
+
+void Clock::ResumeGuestClock() {
+  // Discard the host time elapsed while the clock was paused.
+  // While the guests are frozen NOTHING calls UpdateGuestClock, so the
+  // stored host baseline goes stale, and the first post-resume update would
+  // otherwise jump the guest clock forward by the entire pause duration.
+  // Games see that as a time skip: audio pipelines in particular spend tens
+  // of seconds re-aligning at a fraction of the normal rate afterwards
+  // (observed: post-resume vblank cadence 21Hz for ~70s, then self-heal).
+  {
+    std::lock_guard<tick_mutex_type> lock(tick_mutex_);
+    last_host_tick_count_ = Clock::QueryHostTickCount();
+  }
+  // Fold the host interrupt time elapsed during the pause into the offset,
+  // so KeQueryInterruptTime consumers also skip the pause.
+  if (guest_clock_paused_.load(std::memory_order_relaxed)) {
+    const uint64_t folded =
+        Clock::QueryHostInterruptTime() - guest_interrupt_pause_start_;
+    guest_interrupt_offset_.fetch_add(folded, std::memory_order_relaxed);
+  }
+  guest_clock_paused_.store(false);
+}
 
 void Clock::set_guest_time_scalar(double scalar) {
   if (cvars::clock_no_scaling) {
@@ -192,7 +272,8 @@ uint64_t Clock::QueryGuestSystemTime() {
 }
 
 uint64_t Clock::QueryGuestInterruptTime() {
-  return Clock::QueryHostInterruptTime();
+  return Clock::QueryHostInterruptTime() -
+         guest_interrupt_offset_.load(std::memory_order_relaxed);
 }
 
 uint32_t Clock::QueryGuestUptimeMillis() {

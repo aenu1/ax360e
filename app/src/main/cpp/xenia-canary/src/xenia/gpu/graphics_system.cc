@@ -7,6 +7,10 @@
  ******************************************************************************
  */
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #include "xenia/gpu/graphics_system.h"
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -152,7 +156,31 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
               // If there is no title running then there is no need for guest
               // frame limiter thread.
               if (!kernel_state_->is_title_open()) {
+                static std::atomic<uint64_t> s_notitle_warn_{0};
+                if ((s_notitle_warn_++ % 20) == 0) {
+                  XELOGW("frame limiter idle: no title open ({})",
+                         s_notitle_warn_.load());
+                }
                 xe::threading::Sleep(std::chrono::milliseconds(100));
+                continue;
+              }
+
+              // While the guests are frozen (menu pause or a
+              // savestate freeze), dispatching the vblank interrupt into
+              // guest code would wedge the interrupt callback forever (it
+              // waits on frozen peers) and kill all future vblanks - leaving
+              // a screen-frozen game after the resume. vblanks keep flowing
+              // while the subsystem workers wind down (vblanks_suspended_ is
+              // set only right before the guest freeze).
+              if (vblanks_suspended_) {
+                // Throttled diagnostic: a pause/save path that
+                // forgets ResumeVblanks idles here forever.
+                static std::atomic<uint64_t> s_suspend_idle_warn_{0};
+                if ((s_suspend_idle_warn_++ % 200) == 0) {
+                  XELOGW("frame limiter idle: vblanks suspended ({})",
+                         s_suspend_idle_warn_.load());
+                }
+                xe::threading::Sleep(std::chrono::milliseconds(10));
                 continue;
               }
 
@@ -390,22 +418,54 @@ void GraphicsSystem::SetInterruptCallback(uint32_t callback,
 }
 
 void GraphicsSystem::DispatchInterruptCallback(uint32_t source, uint32_t cpu) {
+  // Skip while the guests are frozen: the callback would block on
+  // frozen peers. (The freeze path additionally drains in-flight callbacks
+  // via WaitForVblankDispatchDrained before freezing - this check closes the
+  // remaining window for any other dispatch source.)
+  if (vblanks_suspended_) {
+    return;
+  }
+  vblank_dispatch_in_flight_.fetch_add(1);
   kernel_state()->EmulateCPInterruptDPC(interrupt_callback_,
                                         interrupt_callback_data_, source, cpu);
+  vblank_dispatch_in_flight_.fetch_sub(1);
+}
+
+bool GraphicsSystem::WaitForVblankDispatchDrained(
+    std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (vblank_dispatch_in_flight_.load() > 0) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      XELOGW("GraphicsSystem: vblank dispatch did not drain within {} ms",
+             int(timeout.count()));
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return true;
 }
 
 void GraphicsSystem::MarkVblank() {
   SCOPE_profile_cpu_f("gpu");
 
-  // (ax360e) No guest vblank ISR while paused (a halted GPU raises no
+  // No guest vblank ISR while paused (a halted GPU raises no
   // interrupts). Raise the in-dispatch flag BEFORE checking paused_ so
   // Pause()'s drain fence can't miss an ISR already starting (XenDroid).
   vblank_dispatch_active_.store(true, std::memory_order_seq_cst);
+  // Diagnostic pipeline tick (distinct from the "vblank #" heartbeat
+  // the pause tests key on): shows the frame limiter alive even while the
+  // gs_paused gate holds the interrupt dispatch off.
+  static std::atomic<uint32_t> s_vb_tick_{0};
+  if ((s_vb_tick_++ % 600) == 0) {
+    XELOGI("vb-tick #{} gs_paused={} suspended={}", s_vb_tick_.load(),
+           paused_.load(std::memory_order_seq_cst),
+           bool(vblanks_suspended_));
+  }
   if (!paused_.load(std::memory_order_seq_cst)) {
     // Increment vblank counter (so the game sees us making progress).
     command_processor_->increment_counter();
 
-    // (ax360e) Diagnostic heartbeat for the vblank pipeline (test signal:
+    // Diagnostic heartbeat for the vblank pipeline (test signal:
     // advancing = running, frozen = paused).
     static std::atomic<uint32_t> s_vblank_count_{0};
     if ((s_vblank_count_++ % 300) == 0) {
@@ -476,14 +536,17 @@ void GraphicsSystem::BeginTracing() {
 
 void GraphicsSystem::EndTracing() { command_processor_->EndTracing(); }
 
-void GraphicsSystem::Pause() {
-  // (ax360e) CP first: a mid-packet WAIT_REG_MEM can only drain while the
+bool GraphicsSystem::Pause() {
+  // CP first: a mid-packet WAIT_REG_MEM can only drain while the
   // vblank ISR and guest threads are alive. Then gate vblank, fencing any
-  // ISR already in flight (XenDroid soft pause).
-  command_processor_->Pause();
+  // ISR already in flight (XenDroid soft pause). The CP quiesce result is
+  // propagated so callers can abort a freeze on top of it.
+  if (!command_processor_->Pause()) {
+    return false;
+  }
 
   paused_.store(true, std::memory_order_seq_cst);
-  // (ax360e) Bounded drain: an ISR stuck in guest code (e.g. the game's
+  // Bounded drain: an ISR stuck in guest code (e.g. the game's
   // vsync handler waiting on something) must not hang the caller (the
   // Android main thread -> ANR). The gate above stops the NEXT ISR; this
   // one finishes on its own whenever it gets there.
@@ -493,10 +556,11 @@ void GraphicsSystem::Pause() {
          std::chrono::steady_clock::now() < drain_deadline) {
     xe::threading::MaybeYield();
   }
+  return true;
 }
 
 void GraphicsSystem::Resume() {
-  // (ax360e) CP first: the first ISR after resume must see a live command
+  // CP first: the first ISR after resume must see a live command
   // processor (XenDroid soft pause).
   command_processor_->Resume();
 
@@ -507,6 +571,14 @@ void GraphicsSystem::Resume() {
 bool GraphicsSystem::Save(ByteStream* stream) {
   stream->Write<uint32_t>(interrupt_callback_);
   stream->Write<uint32_t>(interrupt_callback_data_);
+  // The whole guest-visible GPU register file: this is the
+  // "pipeline information" of the current state - every mode register,
+  // surface/format configuration, shader constant bank and fetch constant
+  // the game has programmed. Without it the restored title starts from a
+  // zeroed GPU and misrenders until it reprograms everything itself.
+  stream->Write<uint32_t>(uint32_t(RegisterFile::kRegisterCount));
+  stream->Write(register_file_->values,
+                RegisterFile::kRegisterCount * sizeof(uint32_t));
 
   return command_processor_->Save(stream);
 }
@@ -514,6 +586,16 @@ bool GraphicsSystem::Save(ByteStream* stream) {
 bool GraphicsSystem::Restore(ByteStream* stream) {
   interrupt_callback_ = stream->Read<uint32_t>();
   interrupt_callback_data_ = stream->Read<uint32_t>();
+  // Register file, see Save. The count is validated so a truncated
+  // or foreign stream fails the restore instead of smashing memory.
+  const uint32_t register_count = stream->Read<uint32_t>();
+  if (register_count != uint32_t(RegisterFile::kRegisterCount)) {
+    XELOGE("GraphicsSystem::Restore: register count {} != {}",
+           register_count, uint32_t(RegisterFile::kRegisterCount));
+    return false;
+  }
+  stream->Read(register_file_->values,
+               RegisterFile::kRegisterCount * sizeof(uint32_t));
 
   return command_processor_->Restore(stream);
 }

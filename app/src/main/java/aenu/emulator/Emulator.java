@@ -145,4 +145,14 @@ public class Emulator {
 
     public native void surface_changed();
 
+    // savestate: serialize/restore the whole emulator state to/from
+    // the given file path. Blocking; call from a background thread.
+    public native boolean save_state(String path);
+
+    public native boolean load_state(String path);
+
+    // savestate lifecycle phase: 0 idle, 1 pausing, 2 frozen,
+    // 3 saving, 4 restoring, 5 resuming
+    public native int state_phase();
+
 }

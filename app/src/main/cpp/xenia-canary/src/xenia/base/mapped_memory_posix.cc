@@ -58,6 +58,17 @@ class PosixMappedMemory : public MappedMemory {
       map_length = size_t(file_size);
     }
 
+#if XE_PLATFORM_AX360E
+    // Savestate maps a 2GiB window over a freshly created (smaller)
+    // file; extend the file first so touching the mapping cannot SIGBUS.
+    if (mode == Mode::kReadWrite && map_length > file_size) {
+      if (ftruncate(file_descriptor, off_t(map_length)) != 0) {
+        close(file_descriptor);
+        return nullptr;
+      }
+    }
+#endif
+
     if (!map_length) {
       close(file_descriptor);
       return nullptr;

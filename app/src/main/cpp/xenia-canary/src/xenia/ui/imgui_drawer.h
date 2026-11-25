@@ -94,6 +94,9 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   void SetGuideButtonAction(std::function<void(uint8_t)> func);
 
   bool IsAnyDialogOpen() const { return !dialogs_.empty(); };
+  // Diagnostic: comma list of the open modal dialogs' type
+  // names (savestate refusal logging - tells the user WHAT blocks).
+  std::string DebugDialogTypeNames() const;
 
  protected:
   void OnKeyDown(KeyEvent& e) override;

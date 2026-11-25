@@ -16,6 +16,7 @@
 
 #include "xenia/apu/xma_context.h"
 #include "xenia/apu/xma_register_file.h"
+#include "xenia/base/byte_stream.h"
 #include "xenia/base/bit_map.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
@@ -48,8 +49,16 @@ class XmaDecoder {
   void WriteRegister(uint32_t addr, uint32_t value);
 
   bool is_paused() const { return paused_.load(std::memory_order_acquire); }
-  void Pause();
+  bool Pause();  // false = worker did not quiesce
   void Resume();
+
+  // Savestate: the MMIO register file, the context array placement
+  // and the context allocation/enable bits all live HOST-side (the decode
+  // data itself is in guest memory and restored with RAM). Without these the
+  // restored title's audio callbacks poll a decoder that no longer matches
+  // the restored memory - every game went silent after a load.
+  void Save(ByteStream* stream);
+  bool Restore(ByteStream* stream);
 
  protected:
   int GetContextId(uint32_t guest_ptr);

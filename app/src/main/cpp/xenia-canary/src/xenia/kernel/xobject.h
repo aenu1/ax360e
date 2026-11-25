@@ -100,6 +100,20 @@ struct X_OBJECT_HEADER {
 };
 static_assert_size(X_OBJECT_HEADER, 0x10);
 
+// Thaw grace deadline (host steady-clock ms). Set when guest
+// threads are thawed after a pause/restore: threads parked at a wait thunk
+// replay the call with its FULL original timeout, so a polling thread with
+// a 5s timeout would stall the game for up to 5s after every resume. While
+// the grace window is open, timed guest waits return TIMEOUT immediately -
+// equivalent to one extra poll iteration, which guest code handles by
+// design.
+extern std::atomic<uint64_t> thaw_grace_deadline_host_ms;
+
+// Re-arm the thread-object wait diagnostic budget (see
+// XObject::Wait) - called around restores so post-restore poll targets are
+// visible in the log.
+void ResetWaitDiag();
+
 class XObject {
  public:
   // 45410806 needs proper handle value for certain calculations

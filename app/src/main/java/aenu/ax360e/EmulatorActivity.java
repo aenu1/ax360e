@@ -139,6 +139,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     private VibrationEffect vibrationEffect=null;
     boolean started=false;
     Dialog delay_dialog=null;
+    String game_uri=null;
     final Handler delay_on_create=new Handler(new Handler.Callback(){
         @Override
         public boolean handleMessage(@NonNull Message msg) {
@@ -153,8 +154,8 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         }
     });
     void on_create(){
-        String uri=getIntent().getStringExtra(EXTRA_GAME_URI);
-        aenu.emulator.Emulator.Path path=aenu.emulator.Emulator.Path.from(uri,-1);
+        game_uri=getIntent().getStringExtra(EXTRA_GAME_URI);
+        aenu.emulator.Emulator.Path path=aenu.emulator.Emulator.Path.from(game_uri,-1);
         String config_path=getIntent().getStringExtra(EXTRA_CONFIG_PATH);
         if(config_path==null) config_path=Application.get_global_config_file().getAbsolutePath();
 
@@ -232,10 +233,15 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
 
         if(delay_dialog!=null||quitting)
             return;
+        // A savestate save/load is in flight: the native lifecycle owns the
+        // emulator and the progress dialog is not cancelable.
+        if(ss_busy)
+            return;
 
         // A managed dialog is up (possibly still mid-attach, before its
         // window could consume this BACK itself): close it. The dismiss
         // bookkeeping resumes the game.
+        if(picker_dialog!=null){ close_picker(); return; }
         if(menu_dialog!=null){ close_menu(); return; }
 
         show_pause_menu();
@@ -243,20 +249,25 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
 
     // ============ pause ownership (XenDroid multi-owner pattern) ============
     // The game runs only while NO owner wants it paused. Owners:
-    //   owner_menu      - in-game menu dialog up (dialog shown = paused)
+    //   owner_menu      - in-game menu / slot picker up (dialog shown = paused)
     //   owner_background- activity stopped (onStop/onStart)
-    //   owner_surface   - the render surface is gone; separate from
+    //   owner_surface   - the render surface is gone; a separate owner from
     //                     owner_background because onStart can run BEFORE
     //                     surfaceCreated recreates the surface - resuming in
-    //                     that gap wakes the pipeline into a dead swapchain
-    //   owner_focus     - window focus lost to ANY other window (dialogs,
+    //                     that gap wakes the CP into a destroyed swapchain
+    //                     (observed wedge: vblank heartbeat never resumes)
+    //   owner_focus     - window focus lost to ANY other window (our dialogs,
     //                     system prompts), debounced 250ms
-    // Pause/Resume are the XenDroid SOFT pause: park the audio/GPU workers
-    // only (fast, synchronous, boot-safe). Repeated calls are no-ops.
+    // sync_pause() converges the ASYNC native pause to the latest target,
+    // so it is safe to call from any transition in any order; pause() while
+    // already paused and resume() while running are no-ops.
     volatile boolean owner_menu=false;
     volatile boolean owner_background=false;
     volatile boolean owner_surface=false;
     volatile boolean owner_focus=false;
+    // True while a native save/load runs: its settle logic unfreezes the
+    // guest on its own, so the owner machine must not touch the emulator.
+    volatile boolean ss_busy=false;
     // finish() was picked - stay paused through teardown, never auto-resume.
     volatile boolean quitting=false;
 
@@ -264,7 +275,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     final Runnable focus_pause_run=new Runnable(){
         @Override
         public void run(){
-            if(started&&!quitting){
+            if(started&&!ss_busy&&!quitting){
                 owner_focus=true;
                 sync_pause();
             }
@@ -275,7 +286,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     static final int FOCUS_PAUSE_DEBOUNCE_MS=250;
 
     void sync_pause(){
-        if(!started) return;
+        if(!started||ss_busy) return;
         final boolean want_pause=owner_menu||owner_background||owner_surface
                 ||owner_focus||quitting;
         android.util.Log.d(TAG_PAUSE,"owners menu="+owner_menu+" bg="+owner_background
@@ -288,12 +299,20 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             Emulator.get.resume();
     }
 
-    // The pause menu dialog (继续游戏 / 退出).
+    // savestate: 5 slots (0-4) per game under
+    // <app data>/savestate/slot<N>_<uri hash>.sav
+    static final int SAVESTATE_SLOTS=5;
+    // The top-level pause menu dialog.
     AlertDialog menu_dialog=null;
+    // Non-null while the slot picker (second-level dialog) is up.
+    AlertDialog picker_dialog=null;
+    // Non-cancelable progress dialog shown while a save/load runs.
+    android.app.ProgressDialog ss_progress=null;
 
     // Dialog.dismiss() on a dialog that was never attached (BACK raced the
-    // show()) does NOT fire the dismiss listener, so the bookkeeping runs
-    // manually in that case; menu_dismissed() is idempotent for both paths.
+    // show()) does NOT fire the dismiss listener, so the bookkeeping is run
+    // manually in that case; the *_dismissed() methods are idempotent to
+    // keep both paths safe.
     void close_menu(){
         if(menu_dialog==null) return;
         if(menu_dialog.isShowing()) menu_dialog.dismiss();
@@ -303,26 +322,47 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     void menu_dismissed(){
         if(menu_dialog==null) return;
         menu_dialog=null;
+        // The slot picker is taking over (or a delete-refresh recreated it):
+        // the pause must survive the transition.
+        if(picker_dialog==null) owner_menu=false;
+        sync_pause();
+    }
+
+    void close_picker(){
+        if(picker_dialog==null) return;
+        if(picker_dialog.isShowing()) picker_dialog.dismiss();
+        else picker_dismissed();
+    }
+
+    void picker_dismissed(){
+        if(picker_dialog==null) return;
+        picker_dialog=null;
         owner_menu=false;
         sync_pause();
     }
 
-    // BACK opens the in-game menu: pause immediately (no focus-debounce
-    // lag); dismissing it resumes the game.
     void show_pause_menu(){
-        if(quitting) return;
+        if(ss_busy||quitting) return;
         if(!started) return;   // still booting - BACK is ignored (XenDroid)
         if(menu_dialog!=null) return;   // reentry guard
         owner_menu=true;
         sync_pause();
 
         AlertDialog.Builder ab=new AlertDialog.Builder(this);
-        ab.setItems(new CharSequence[]{getString(R.string.quit)}, new DialogInterface.OnClickListener(){
+        ab.setItems(new CharSequence[]{getString(R.string.save_state),getString(R.string.load_state),getString(R.string.quit)}, new DialogInterface.OnClickListener(){
             @Override
             public void onClick(DialogInterface p1, int which)
             {
-                quitting=true;
-                finish();
+                if(which==0||which==1){
+                    show_slot_picker(which==0);
+                }
+                else if(which==2){
+                    quitting=true;
+                    finish();
+                }
+                else{
+                    close_menu();
+                }
             }
         });
         AlertDialog d=ab.create();
@@ -335,6 +375,167 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         });
         menu_dialog=d;
         d.show();
+    }
+
+    String slot_desc(java.io.File f){
+        if(!f.exists()) return String.format("<%s>",getString(R.string.empty));
+        return new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.US)
+                .format(new java.util.Date(f.lastModified()))
+                +String.format("  %.1fMB",f.length()/1048576.0);
+    }
+
+    void show_slot_picker(final boolean save){
+        // The picker owns the menu pause itself (covers the delete-refresh
+        // recreate too), so the menu->picker transition keeps the game
+        // frozen even if the menu's dismiss bookkeeping runs first.
+        owner_menu=true;
+        sync_pause();
+        final java.io.File[] files=new java.io.File[SAVESTATE_SLOTS];
+        final CharSequence[] items=new CharSequence[SAVESTATE_SLOTS];
+        for(int i=0;i<SAVESTATE_SLOTS;i++){
+            files[i]=get_savestate_file(i);
+            items[i]=getString(R.string.slot)+" "+i+"    "+slot_desc(files[i]);
+        }
+
+        AlertDialog.Builder ab=new AlertDialog.Builder(this);
+        ab.setTitle(save?R.string.save_state:R.string.load_state);
+        // ListView instead of setItems: long-press a slot to delete
+        // its savestate (confirm dialog), tap to use it.
+        android.widget.ListView lv=new android.widget.ListView(this);
+        lv.setAdapter(new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1,items));
+        final android.app.Activity act=this;
+        lv.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener(){
+            @Override
+            public void onItemClick(android.widget.AdapterView<?> p1,android.view.View p2,int which,long id)
+            {
+                ss_busy=true;
+                // Dismiss without auto-resume: ss_busy suppresses sync_pause
+                // until the operation finishes and converges itself.
+                close_picker();
+                start_savestate(save,which);
+            }
+        });
+        lv.setOnItemLongClickListener(new android.widget.AdapterView.OnItemLongClickListener(){
+            @Override
+            public boolean onItemLongClick(android.widget.AdapterView<?> p1,android.view.View p2,final int which,long id)
+            {
+                final java.io.File f=files[which];
+                if(!f.exists()) return true;
+                new AlertDialog.Builder(act)
+                    .setTitle(getString(R.string.delete_state))
+                    .setMessage(getString(R.string.delete_state)+" "+f.getName()+"?")
+                    .setPositiveButton(getString(android.R.string.ok),new DialogInterface.OnClickListener(){
+                        @Override
+                        public void onClick(DialogInterface d,int w){
+                            f.delete();
+                            java.io.File tmp=new java.io.File(f.getAbsolutePath()+".tmp");
+                            if(tmp.exists()) tmp.delete();
+                            // refresh the picker in place
+                            close_picker();
+                            //show_slot_picker(save);
+                        }
+                    })
+                    .setNegativeButton(getString(android.R.string.cancel),null)
+                    .show();
+                return true;
+            }
+        });
+        ab.setView(lv);
+        AlertDialog d=ab.create();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener(){
+            @Override
+            public void onDismiss(DialogInterface p1)
+            {
+                picker_dismissed();
+            }
+        });
+        picker_dialog=d;
+        d.show();
+    }
+
+    // savestate slot file: <app data>/savestate/slot<N>_<uri hash>.sav
+    public static java.io.File savestate_file_for(String uri,int slot){
+        String key=uri!=null?uri:"default";
+        java.io.File dir=new java.io.File(Application.get_app_data_dir(),"savestate");
+        return new java.io.File(dir,"slot"+slot+"_"+Integer.toHexString(key.hashCode())+".sav");
+    }
+
+    java.io.File get_savestate_file(int slot){
+        java.io.File dir=savestate_file_for(game_uri,slot).getParentFile();
+        if(!dir.exists()) dir.mkdirs();
+        return savestate_file_for(game_uri,slot);
+    }
+
+    void start_savestate(final boolean save, final int slot){
+        final java.io.File f=get_savestate_file(slot);
+        final android.app.Activity act=this;
+        // Modal non-cancelable progress dialog while the savestate
+        // runs: freeze + serialize can take seconds on big titles. The
+        // native settle logic unfreezes the guest threads on its own (the
+        // freeze needs them runnable), so ss_busy suppresses the whole owner
+        // machine until the operation has finished.
+        ss_progress=new android.app.ProgressDialog(act);
+        ss_progress.setMessage(save?getString(R.string.saving):getString(R.string.loading));
+        ss_progress.setCancelable(false);
+        ss_progress.show();
+        // Stage text poller (own thread): reads the native lifecycle
+        // phase (1 pausing / 2 frozen / 3 saving / 4 restoring / 5 resuming)
+        // and mirrors it in the dialog. Exits when the operation finishes.
+        new Thread(new Runnable(){
+            @Override
+            public void run(){
+                while(ss_busy){
+                    final int ph=Emulator.get.state_phase();
+                    final String msg;
+                    if(ph==1) msg=getString(R.string.pausing);
+                    else if(ph==2) msg=getString(R.string.frozen);
+                    else if(ph==3) msg=getString(R.string.saving);
+                    else if(ph==4) msg=getString(R.string.loading);
+                    else if(ph==5) msg=getString(R.string.resuming);
+                    else msg=save?getString(R.string.saving):getString(R.string.loading);
+                    runOnUiThread(new Runnable(){
+                        @Override
+                        public void run(){
+                            try{ if(ss_progress!=null) ss_progress.setMessage(msg); }catch(Throwable t){}
+                        }
+                    });
+                    try{ Thread.sleep(400); }catch(InterruptedException e){ break; }
+                }
+            }
+        }).start();
+        // Operation worker (separate thread).
+        new Thread(new Runnable(){
+            @Override
+            public void run(){
+                final boolean ok;
+                if(save) ok=Emulator.get.save_state(f.getAbsolutePath());
+                else ok=Emulator.get.load_state(f.getAbsolutePath());
+                runOnUiThread(new Runnable(){
+                    @Override
+                    public void run(){
+                        if(ss_progress!=null){
+                            try{ ss_progress.dismiss(); }catch(Throwable t){}
+                            ss_progress=null;
+                        }
+                        ss_busy=false;
+                        android.util.Log.d(TAG_PAUSE,"savestate done ok="+ok);
+                        // Converge to whatever the owners now imply: resume in
+                        // the foreground, stay paused if backgrounded meanwhile.
+                        sync_pause();
+                        if(ok)
+                            android.widget.Toast.makeText(act,
+                                    (save?getString(R.string.save_state):getString(R.string.load_state))+": "+("<"+getString(R.string.slot)+" "+slot+"> "+f.getName()),
+                                    android.widget.Toast.LENGTH_LONG).show();
+                        else
+                            android.widget.Toast.makeText(act,
+                                    getString(R.string.failed),
+                                    android.widget.Toast.LENGTH_LONG).show();
+
+                    }
+                });
+            }
+        }).start();
     }
 
     @Override
@@ -368,6 +569,8 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         super.onWindowFocusChanged(hasFocus);
         if(hasFocus){
             android.util.Log.d(TAG_PAUSE,"focus gained");
+            // Focus back: cancel any pending focus-pause and resume if the
+            // focus loss was the only pause owner.
             pause_handler.removeCallbacks(focus_pause_run);
             if(owner_focus){
                 owner_focus=false;
@@ -375,10 +578,11 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             }
         }else if(started){
             android.util.Log.d(TAG_PAUSE,"focus lost");
-            // Any window on top of ours takes the focus away. Debounce
-            // transient losses, then pause: this is what makes
+            // Any window on top of ours (a dialog - ours or the system's -
+            // an IME-adjacent overlay, system prompts) takes the focus away.
+            // Debounce transient losses, then pause: this is what makes
             // "a dialog is shown -> game paused, dialog hidden -> resumed"
-            // hold for EVERY window, not just the managed ones.
+            // hold for EVERY dialog, not just the managed ones.
             pause_handler.removeCallbacks(focus_pause_run);
             pause_handler.postDelayed(focus_pause_run,FOCUS_PAUSE_DEBOUNCE_MS);
         }
@@ -420,6 +624,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
 
         if(!started){
             started=true;
+            owner_surface=false;
 
             Emulator.get.setup_surface(holder.getSurface());
             try {
@@ -429,12 +634,13 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             }
         }
         else{
+            android.util.Log.d(TAG_PAUSE,"surface created (reattach)");
             Emulator.get.setup_surface(holder.getSurface());
             Emulator.get.surface_changed();
             // Surface is back (return from background / surface recreate):
             // resume only if no dialog owns the pause - never run the game
-            // behind an open menu. Earliest SAFE resume point: the swapchain
-            // target exists again.
+            // behind an open menu. This is the earliest SAFE resume point:
+            // the swapchain target exists again.
             owner_surface=false;
             sync_pause();
         }

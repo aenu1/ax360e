@@ -9,6 +9,7 @@
 
 #include "xenia/memory.h"
 
+#include <algorithm>
 #include <cstring>
 #include <random>
 
@@ -927,13 +928,32 @@ bool BaseHeap::Save(ByteStream* stream) {
     if (page.state & kMemoryAllocationCommit) {
       void* addr = TranslateRelative(i * page_size_);
 
-      memory::PageAccess old_access;
-      memory::Protect(addr, page_size_, memory::PageAccess::kReadWrite,
-                      &old_access);
-
-      stream->Write(addr, page_size_);
-
-      memory::Protect(addr, page_size_, old_access, nullptr);
+      // The original per-page flow (QueryProtect via &old_access +
+      // mprotect RW + restore) is catastrophic on large heaps: QueryProtect
+      // re-parses ALL of /proc/self/maps on every call, and with tens of
+      // thousands of non-RW pages (read-only data / guard pages common on
+      // real titles) a single save burns minutes of pure CPU. Derive the
+      // previous access from the page table instead - it is authoritative
+      // here - and only take the two mprotect syscalls for pages whose
+      // current protection is narrower than RW.
+      const bool already_rw =
+          (page.current_protect & kMemoryProtectRead) != 0 &&
+          (page.current_protect & kMemoryProtectWrite) != 0;
+      if (already_rw) {
+        stream->Write(addr, page_size_);
+      } else {
+        memory::PageAccess old_access = memory::PageAccess::kNoAccess;
+        if ((page.current_protect & kMemoryProtectRead) &&
+            (page.current_protect & kMemoryProtectWrite)) {
+          old_access = memory::PageAccess::kReadWrite;
+        } else if (page.current_protect & kMemoryProtectRead) {
+          old_access = memory::PageAccess::kReadOnly;
+        }
+        memory::Protect(addr, page_size_, memory::PageAccess::kReadWrite,
+                        nullptr);
+        stream->Write(addr, page_size_);
+        memory::Protect(addr, page_size_, old_access, nullptr);
+      }
     }
   }
 
@@ -960,7 +980,7 @@ bool BaseHeap::Restore(ByteStream* stream) {
     }
 
     // Commit the memory if it isn't already. We do not need to reserve any
-    // memory, as the mapping has already taken care of that.
+    // memory, as the mapping has already taken care of this.
     if (page.state & kMemoryAllocationCommit) {
       xe::memory::AllocFixed(TranslateRelative(i * page_size_), page_size_,
                              memory::AllocationType::kCommit,
@@ -1073,6 +1093,26 @@ void BaseHeap::Reset() {
   // Re-initialize free block tracker.
   free_blocks_.clear();
   free_blocks_[0] = uint32_t(page_table_.size());
+}
+
+void BaseHeap::ResetRange(uint32_t base_address, uint32_t size) {
+  const uint32_t first_page = (base_address - heap_base_) / page_size_;
+  size = xe::align(size, page_size_);
+  const uint32_t page_count = size / page_size_;
+  if (base_address < heap_base_ || first_page >= page_table_.size() ||
+      !page_count) {
+    return;
+  }
+  const uint32_t clamped_count =
+      std::min(page_count, uint32_t(page_table_.size()) - first_page);
+  for (uint32_t i = 0; i < clamped_count; ++i) {
+    auto& page = page_table_[first_page + i];
+    if (page.qword) {
+      std::memset(&page, 0, sizeof(PageEntry));
+      unreserved_page_count_++;
+    }
+  }
+  RebuildFreeBlocks();
 }
 
 bool BaseHeap::Alloc(uint32_t size, uint32_t alignment,

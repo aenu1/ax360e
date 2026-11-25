@@ -20,6 +20,14 @@ namespace ae{
     extern int window_width;
     extern int window_height;
 
+    // Safe surface teardown (implemented in ax360e_emu.cpp):
+    // retire the swapchain on the xenia UI thread, park the CP worker and
+    // only then release the ANativeWindow; deferred while a state op runs.
+    extern void detach_surface_safe();
+    // Attach counterpart: un-gate paints and un-park the CP if the detach
+    // path parked it (and nothing else owns the lifecycle).
+    extern void attach_surface_ready();
+
     extern void main_thr();
     extern void key_event(int key_code,bool pressed,int value);
     extern void surface_changed();
@@ -28,5 +36,9 @@ namespace ae{
     extern void pause();
     extern void resume();
     extern void quit();
+    // savestate
+    extern bool save_state(const std::string& path);
+    extern int state_phase();
+    extern bool load_state(const std::string& path);
 }
 #endif //APS3E_EMULATOR_H

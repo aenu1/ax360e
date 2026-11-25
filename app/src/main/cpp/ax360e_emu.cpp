@@ -16,7 +16,12 @@
 #include <android/log.h>
 #include <jni.h>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <sys/prctl.h>
 
 #include "xenia/apu/nop/nop_audio_system.h"
@@ -24,6 +29,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include "xenia/config.h"
+#include "xenia/cpu/backend/a64/a64_backend.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
@@ -47,6 +53,7 @@
 
 #define LOG_TAG "ax360e_native"
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG,__VA_ARGS__);
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG,__VA_ARGS__);
 
 DEFINE_string(apu, "aaudio", "Audio system. Use: [any, nop, opensles, aaudio]", "APU");
 DEFINE_string(gpu, "vulkan", "Graphics system. Use: [vulkan, null]",
@@ -94,6 +101,104 @@ DEFINE_bool(discord, false, "Enable Discord rich presence", "General");
 extern JavaVM* g_jvm;
 namespace ae{
     extern std::unique_ptr<xe::ui::WindowedApp> g_windowed_app;
+}
+
+namespace ae {
+    // Safe Android surface teardown.
+    //
+    // Releasing the ANativeWindow while a present is in flight wedges the
+    // xenia UI thread inside the Vulkan driver forever (observed: a save
+    // finishing while backgrounded left the paint loop dead, the queued
+    // surface re-attach never processed -> permanently frozen screen).
+    // Teardown order:
+    //   1. gate paints (requests dropped; the UI loop skips paints)
+    //   2. retire the swapchain ON the xenia UI thread and wait (bounded)
+    //   3. park the CP worker (game presents) unless the pause machinery or
+    //      a save/restore already owns it
+    //   4. only then ANativeWindow_release
+    // While a save/restore holds the lifecycle, steps 2-4 are DEFERRED to a
+    // helper thread until it settles - keeping the window object alive is
+    // what makes its in-flight presents safe meanwhile.
+    extern EmulatorApp* g_windowed_app_ref;  // defined below
+
+    static std::atomic<bool> g_paint_gated{false};
+
+    bool paint_gate(){ return g_paint_gated.load(std::memory_order_acquire); }
+
+    // Serializes surface attach/detach against the DEFERRED teardown: the
+    // deferred thread must never retire/park a surface that was re-attached
+    // in the meantime (it would kill the freshly rebuilt swapchain).
+    static std::mutex g_surface_ops_mtx;
+
+    static void retire_surface_on_ui_thread(std::chrono::milliseconds timeout){
+        if(!g_windowed_app) return;
+        auto* ctx=static_cast<AndroidWindowedAppContext*>(&g_windowed_app->app_context());
+        auto* app=static_cast<EmulatorApp*>(g_windowed_app.get());
+        if(!app||!app->emu_window||!app->emu_window->window()) return;
+        auto* win=static_cast<AndroidWindow*>(app->emu_window->window());
+        std::atomic<bool> done{false};
+        ctx->CallInUIThread([&done,win](){
+            win->RetireSurfaceFromUIThread();
+            done.store(true,std::memory_order_release);
+        });
+        const auto deadline=std::chrono::steady_clock::now()+timeout;
+        while(!done.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if(!done.load(std::memory_order_acquire))
+            LOGW("surface retire: xenia UI thread did not drain in time");
+    }
+
+    // g_surface_ops_mtx held. window must be null here (no new attach).
+    static void quiesce_and_release_locked(ANativeWindow* old){
+        if(window!=nullptr){
+            // A new surface was attached while this teardown was deferred:
+            // its swapchain is live - only drop the stale old handle.
+            LOGW("detach_surface_safe: re-attached meanwhile; stale handle release only");
+            ANativeWindow_release(old);
+            return;
+        }
+        retire_surface_on_ui_thread(std::chrono::milliseconds(2000));
+        if(g_windowed_app_ref&&g_windowed_app_ref->emu)
+            g_windowed_app_ref->emu->QuiesceForSurfaceDetach();
+        ANativeWindow_release(old);
+        LOGW("detach_surface_safe: released old window %p",(void*)old);
+    }
+
+    void detach_surface_safe(){
+        std::lock_guard<std::mutex> lock(g_surface_ops_mtx);
+        ANativeWindow* old=window;
+        window=nullptr;
+        if(!old) return;
+        g_paint_gated.store(true,std::memory_order_release);
+        const int phase=xe::Emulator::SavestatePhase();
+        if(phase==3||phase==4){
+            // A save/restore actively holds the lifecycle; defer the
+            // teardown until it settles (bounded) so its in-flight work
+            // stays consistent. A plain pause (phase 1/2) has the CP parked
+            // already and does not need deferral.
+            std::thread([old](){
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(90);
+                int ph=xe::Emulator::SavestatePhase();
+                while((ph==3||ph==4)&&std::chrono::steady_clock::now()<deadline){
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    ph=xe::Emulator::SavestatePhase();
+                }
+                std::lock_guard<std::mutex> lock2(g_surface_ops_mtx);
+                quiesce_and_release_locked(old);
+            }).detach();
+        } else {
+            quiesce_and_release_locked(old);
+        }
+    }
+
+    void attach_surface_ready(){
+        // Take the ops lock so a deferred teardown either sees the new
+        // window (and skips retire/park) or has fully finished before this.
+        std::lock_guard<std::mutex> lock(g_surface_ops_mtx);
+        g_paint_gated.store(false,std::memory_order_release);
+        if(g_windowed_app_ref&&g_windowed_app_ref->emu)
+            g_windowed_app_ref->emu->UnquiesceAfterSurfaceAttach();
+    }
 }
 void AndroidWindowedAppContext::NotifyUILoopOfPendingFunctions() {
     std::unique_lock<std::mutex> lock(mutex);
@@ -153,9 +258,13 @@ void AndroidWindowedAppContext::main_loop(){
         }
         else if(item.type==EVENT_PAINT){
             paint_pending_.store(false, std::memory_order_release);
-            EmulatorApp* app=static_cast<EmulatorApp*>(ae::g_windowed_app.get());
-            AndroidWindow* win=static_cast<AndroidWindow*>(app->emu_window->window());
-            win->Paint();
+            // Paint gate: no painting while the window is being
+            // torn down or absent (see ae::paint_gate()).
+            if(!ae::paint_gate()){
+                EmulatorApp* app=static_cast<EmulatorApp*>(ae::g_windowed_app.get());
+                AndroidWindow* win=static_cast<AndroidWindow*>(app->emu_window->window());
+                win->Paint();
+            }
         }
         else if(item.type==EVENT_SURFACE_CHANGED){
             EmulatorApp* app=static_cast<EmulatorApp*>(ae::g_windowed_app.get());
@@ -212,11 +321,23 @@ std::unique_ptr<xe::ui::Surface> AndroidWindow::CreateSurfaceImpl(xe::ui::Surfac
 }
 
 void AndroidWindow::RequestPaintImpl() {
+    // Paint gate: while the window is being torn down (or absent),
+    // drop the requests - presenting into a released ANativeWindow wedges
+    // the xenia UI thread inside the Vulkan driver forever.
+    if (ae::paint_gate()) return;
     XELOGI("Requesting Android window paint...");
     static_cast<AndroidWindowedAppContext&>(app_context()).request_paint();
 }
 
+// Retire the presenter surface (swapchain) BEFORE the ANativeWindow
+// behind it is released. UI-thread only (all present paths are UI-thread).
+void AndroidWindow::RetireSurfaceFromUIThread() {
+    XELOGI("AndroidWindow::RetireSurfaceFromUIThread");
+    OnSurfaceChanged(false);
+}
+
 void AndroidWindow::UpdateSurface(){
+    XELOGI("AndroidWindow::UpdateSurface: enter (window={})", (void*)ae::window);
     if (ae::window) {
         int w = ANativeWindow_getWidth(ae::window);
         int h = ANativeWindow_getHeight(ae::window);
@@ -225,11 +346,13 @@ void AndroidWindow::UpdateSurface(){
             WindowDestructionReceiver destruction_receiver(this);
             OnActualSizeUpdate(uint32_t(w), uint32_t(h), WindowResizeAction::kManual, destruction_receiver);
             if (destruction_receiver.IsWindowDestroyedOrClosed()) {
+                XELOGW("AndroidWindow::UpdateSurface: window destroyed mid-update");
                 return;
             }
         }
     }
     OnSurfaceChanged(true);
+    XELOGI("AndroidWindow::UpdateSurface: applied");
 }
 
 void AndroidWindow::Paint(){
@@ -541,6 +664,23 @@ void EmulatorApp::emu_thr_main() {
     }
 
     if (!path.empty()) {
+        // EXTRA_GAME_PATH 纯路径启动:无 SAF document tree 时
+        // DocumentFile::find 必然失败,直接走文件路径启动。
+        if (ae::boot_type==ae::BOOT_TYPE_WITH_PATH) {
+            const std::filesystem::path host_path(path);
+            XELOGI("ae::launch: plain path boot: {}", host_path.string());
+            result = app_context().CallInUIThread(
+                    [this, host_path]() { return emu->LaunchPath(host_path); });
+            if (XFAILED(result)) {
+                xe::FatalError(fmt::format("Failed to launch target: {:08X}", result));
+                app_context().RequestDeferredQuit();
+                return;
+            }
+            path.clear();  // 已启动,跳过下方 SAF 流程
+        }
+    }
+
+    if (!path.empty()) {
         jclass uri_class = env->FindClass("android/net/Uri");
         jmethodID parse_method = env->GetStaticMethodID(uri_class, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
         jstring uri_string = env->NewStringUTF(path.c_str());
@@ -665,6 +805,11 @@ namespace ae{
             xe::ui::VirtualKey::kXInputPadRThumbDown
     };
 
+    // Defined with the pause/resume section below; main_thr needs
+    // them at boot completion (see pause_converge_worker for the rationale).
+    static std::atomic<bool> g_emu_boot_ready{false};
+    static void pause_converge_worker();
+
     void main_thr(){
 
         std::string tid=[]{
@@ -694,16 +839,35 @@ namespace ae{
         for(auto& i:g_launch_args){
             args.push_back((char*)i.c_str());
         }
-        static std::string boot_target=std::string("--target=")+ae::boot_game_uri;
+        // EXTRA_GAME_PATH 纯路径启动:BOOT_TYPE_WITH_PATH 时 --target
+        // 要带文件路径而不是(空的)content URI,否则窗口无目标、永远停在桌面。
+        static std::string boot_target=std::string("--target=")+
+            (ae::boot_type==ae::BOOT_TYPE_WITH_PATH ? ae::boot_game_path
+                                                    : ae::boot_game_uri);
         args.push_back((char*)boot_target.c_str());
 
         int argc=args.size();
         char** argv=args.data();
 
+        // Savestate save/restore consults this to defer their final
+        // resume while the render surface is torn down (app backgrounded).
+        // ss_force_surface_gone: test hook - makes the savestate thaw
+        // take the deferred-handoff branch deterministically (the real
+        // window is only gone for a ~1s race window on fast storage).
+        xe::Emulator::surface_available=[]()->bool{
+            return ae::window!=nullptr;
+        };
+
         cvar::ParseLaunchArguments(argc, argv, g_windowed_app->GetPositionalOptionsUsage(),
                                    g_windowed_app->GetPositionalOptions());
         xe::InitializeLogging(g_windowed_app->GetName());
         if(g_windowed_app->OnInitialize()){
+            // The emulator subsystems exist from here on: it is now
+            // safe to freeze/thaw. Apply any pause that was requested while
+            // booting (e.g. the activity was stopped behind the keyguard
+            // mid-boot) so the game does not start running in the background.
+            g_emu_boot_ready.store(true,std::memory_order_release);
+            pause_converge_worker();
             wnd_ctx.main_loop();
         }
 
@@ -777,15 +941,130 @@ namespace ae{
     bool is_paused(){
         return g_windowed_app_ref->emu->is_paused();
     }
+    // Pause/resume run on helper threads (doing them synchronously
+    // on the Java UI thread blocks it for seconds and ANRs the app).
+    // Requests only set a TARGET state (0 = running, 1 = paused); every
+    // helper then CONVERGES the emulator to the latest target under a mutex.
+    // A plain last-writer-wins generation counter is not enough: a resume
+    // arriving while an earlier pause has not started yet would early-return
+    // (not paused), and that pause would then freeze the game with nobody
+    // left to resume it (observed as a stuck-pause screen freeze).
+    static std::mutex g_pause_resume_mtx;
+    static std::atomic<int> g_pause_target{0};  // 0 = running, 1 = paused
+    // g_emu_boot_ready (declared above main_thr) is set once
+    // g_windowed_app->OnInitialize() has finished: before that,
+    // Emulator::Pause/Resume would touch half-constructed subsystems (crash
+    // observed when the activity was stopped mid-boot behind the keyguard).
+    // Requests arriving earlier keep their target pending; the boot thread
+    // applies it right after initialization.
+    static void pause_converge_worker() {
+        if(!g_emu_boot_ready.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> lock(g_pause_resume_mtx);
+        // Converge; re-check after each step in case the target flipped.
+        for (int step = 0; step < 4; ++step) {
+            const int want = g_pause_target.load(std::memory_order_acquire);
+            if (want == 1 && !g_windowed_app_ref->emu->is_paused()) {
+                g_windowed_app_ref->emu->Pause();
+            } else if (want == 0 && g_windowed_app_ref->emu->is_paused()) {
+                g_windowed_app_ref->emu->Resume();
+            } else {
+                break;
+            }
+        }
+    }
     void pause(){
         if(!g_windowed_app_ref) return;
-        g_windowed_app_ref->emu->Pause();
+        g_pause_target.store(1, std::memory_order_release);
+        std::thread(pause_converge_worker).detach();
     }
     void resume(){
         if(!g_windowed_app_ref) return;
-        g_windowed_app_ref->emu->Resume();
+        g_pause_target.store(0, std::memory_order_release);
+        std::thread(pause_converge_worker).detach();
     }
     void quit(){
+    }
+
+    // Savestate entry points. These run directly on the CALLING
+    // (background) thread: marshalling onto the UI thread blocked it for the
+    // whole freeze+serialize (seconds on big titles) which ANRs the app and
+    // freezes any dialog. The state-op mutex serializes against
+    // pause/resume/save/restore anyway, and ImGuiDrawer is already called
+    // from guest threads, so off-UI-thread execution is safe here.
+    // Before saving/loading: the menu pause may still be in
+    // flight (its converge worker holds the lifecycle). Wait for it to
+    // settle, then make sure the game is running again (the freeze needs
+    // runnable guest threads) before entering SaveToFile/RestoreFromFile.
+    static bool settle_for_savestate(){
+        if(!g_windowed_app_ref) return false;
+        auto* emu=g_windowed_app_ref->emu.get();
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+        while(std::chrono::steady_clock::now()<deadline){
+            const int ph=xe::Emulator::SavestatePhase();
+            if(ph==0||ph==2) break;  // idle or settled-frozen
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        // The surface may have been torn down right after the user
+        // picked the slot (app backgrounded). The op's own thaw (and the
+        // handoff-resume below) needs a live surface - resuming the CP worker
+        // without a swapchain wedges it for good. Wait briefly for the user
+        // to come back; if they do not, ABORT the operation - the game stays
+        // paused (menu pause intact) and the completion sync converges to a
+        // proper backgrounded pause instead of running the game headless for
+        // the whole serialization.
+        const auto surface_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(!ae::window&&std::chrono::steady_clock::now()<surface_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if(!ae::window){
+            LOGW("savestate: no surface; aborting");
+            return false;
+        }
+        // Only a handed-off savestate freeze (park flag still set)
+        // needs an explicit resume here - the freeze mechanism needs runnable
+        // guests. A menu SOFT pause keeps the guests running (only the
+        // audio/CP workers are parked, and the op's own subsystem pause is
+        // idempotent over them), so saving directly from the paused state
+        // avoids the visible ~1s "game resumes" blip between the menu
+        // closing and the freeze taking over.
+        if(xe::cpu::backend::a64::A64Backend::g_savestate_park_flag.load(
+               std::memory_order_acquire)){
+            LOGW("savestate: handed-off freeze pending; resuming for the op");
+            if(emu->is_paused()){
+                emu->Resume();
+                const auto rd=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                while(emu->is_paused()&&std::chrono::steady_clock::now()<rd)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            // Give thawed threads a moment to leave their park points.
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        }
+        return true;
+    }
+
+    bool save_state(const std::string& path){
+        if(!settle_for_savestate()) return false;
+        const auto result =
+            g_windowed_app_ref->emu->SaveToFile(std::filesystem::path(path));
+        if (result != xe::SavestateResult::kSuccess) {
+            XELOGI("save_state -> {}", xe::SavestateResultName(result));
+        }
+        return result == xe::SavestateResult::kSuccess;
+    }
+
+    bool load_state(const std::string& path){
+        if(!settle_for_savestate()) return false;
+        const auto result = g_windowed_app_ref->emu->RestoreFromFile(
+            std::filesystem::path(path));
+        if (result != xe::SavestateResult::kSuccess) {
+            XELOGI("load_state -> {}", xe::SavestateResultName(result));
+        }
+        return result == xe::SavestateResult::kSuccess;
+    }
+
+    // Savestate lifecycle phase for the UI:
+    // 0 idle, 1 pausing, 2 frozen, 3 saving, 4 restoring, 5 resuming
+    int state_phase(){
+        return xe::Emulator::SavestatePhase();
     }
 
     void init(){

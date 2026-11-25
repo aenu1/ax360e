@@ -594,13 +594,20 @@ static void j_surface_changed(JNIEnv* env,jobject self){
 
 static void j_setup_surface(JNIEnv* env,jobject self,jobject surface){
 
-    if(ae::window){
-        ANativeWindow_release(ae::window);
-        ae::window=nullptr;}
     if(surface) {
+        if(ae::window){
+            ANativeWindow_release(ae::window);
+            ae::window=nullptr;}
         ae::window=ANativeWindow_fromSurface(env,surface);
         ae::window_width=ANativeWindow_getWidth(ae::window);
         ae::window_height=ANativeWindow_getHeight(ae::window);
+        // Undo the safe-detach state (paint gate + parked CP).
+        ae::attach_surface_ready();
+    } else {
+        // Never release the window with a present potentially in
+        // flight: presenting into a released ANativeWindow wedges the xenia
+        // UI thread in the Vulkan driver forever.
+        ae::detach_surface_safe();
     }
 }
 
@@ -635,6 +642,25 @@ static void j_quit(JNIEnv* env,jobject self){
     ae::quit();
 }
 
+// savestate
+static jboolean j_save_state(JNIEnv* env,jobject self,jstring path){
+    const char* c=path?env->GetStringUTFChars(path,nullptr):"";
+    bool ok=ae::save_state(std::string(c));
+    if(path) env->ReleaseStringUTFChars(path,c);
+    return ok?JNI_TRUE:JNI_FALSE;
+}
+
+static jboolean j_load_state(JNIEnv* env,jobject self,jstring path){
+    const char* c=path?env->GetStringUTFChars(path,nullptr):"";
+    bool ok=ae::load_state(std::string(c));
+    if(path) env->ReleaseStringUTFChars(path,c);
+    return ok?JNI_TRUE:JNI_FALSE;
+}
+
+static jint j_state_phase(JNIEnv* env,jobject self){
+    return ae::state_phase();
+}
+
 int register_Emulator(JNIEnv* env){
     static const JNINativeMethod methods[] = {
             { "setup_game_path", "(Ljava/lang/String;)V", (void *) j_setup_game_path },
@@ -650,6 +676,9 @@ int register_Emulator(JNIEnv* env){
             { "resume", "()V", (void *) j_resume },
             { "change_surface", "(II)V", (void *) j_change_surface },
             { "surface_changed", "()V", (void *) j_surface_changed },
+            { "save_state", "(Ljava/lang/String;)Z", (void *) j_save_state },
+            { "load_state", "(Ljava/lang/String;)Z", (void *) j_load_state },
+            { "state_phase", "()I", (void *) j_state_phase },
     };
     return env->RegisterNatives(env->FindClass("aenu/emulator/Emulator"),methods, sizeof(methods)/sizeof(methods[0]));
 }

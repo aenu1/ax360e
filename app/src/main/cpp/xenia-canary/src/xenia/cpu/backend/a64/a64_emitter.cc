@@ -179,6 +179,100 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
                          StackLayout::GUEST_SAVED_STACKPOINT_DEPTH)));
   }
 
+#if XE_PLATFORM_AX360E
+  // Savestate park check at the guest function entry. A function entry
+  // is a guest safe point: the caller has already synchronized all guest state
+  // into the PPCContext before the call, and this function has not yet
+  // allocated any live values into the register-allocator registers
+  // (x22-x28 / v4-v31). A guest thread spinning in pure JIT code that never
+  // reaches a guest->host thunk still calls guest functions, so it can be
+  // frozen here. The hot path (flag clear) is a cheap x19-relative load; only
+  // the cold park path does real work.
+  {
+    Label no_park;
+    ldr(x16, ptr(x19, static_cast<uint32_t>(offsetof(
+                          A64BackendContext, savestate_park_flag_addr))));
+    // A null flag address means this thread must never park (host workers that
+    // run guest code, e.g. the audio / command-processor threads).
+    cbz(x16, no_park);
+    ldr(w17, ptr(x16));
+    cbz(w17, no_park);
+    // The park call must not corrupt ANY live guest state: at a
+    // function entry x0-x7 hold the guest args (r3-r10), and the caller's
+    // guest non-volatile vector values still live in v0-v31 (the callee has
+    // not spilled them yet). A C call clobbers x0-x17, v0-v7, v16-v31 and the
+    // upper halves of v8-v15 (libc NEON memcpys etc.), so spill the full set
+    // around SavestateParkHost and reload after it returns (the pause/resume
+    // path - unlike a restore - continues execution right here with the live
+    // registers). Anything less silently corrupts guest f14-f31 state and
+    // manifests much later as broken game logic (observed: black screen after
+    // a pause during the intro of 真三國無雙).
+    sub(sp, sp, 608);
+    stp(x0, x1, ptr(sp, 0));
+    stp(x2, x3, ptr(sp, 16));
+    stp(x4, x5, ptr(sp, 32));
+    stp(x6, x7, ptr(sp, 48));
+    str(x8, ptr(sp, 64));
+    stp(Xbyak_aarch64::QReg(0), Xbyak_aarch64::QReg(1), ptr(sp, 80));
+    stp(Xbyak_aarch64::QReg(2), Xbyak_aarch64::QReg(3), ptr(sp, 112));
+    stp(Xbyak_aarch64::QReg(4), Xbyak_aarch64::QReg(5), ptr(sp, 144));
+    stp(Xbyak_aarch64::QReg(6), Xbyak_aarch64::QReg(7), ptr(sp, 176));
+    stp(Xbyak_aarch64::QReg(8), Xbyak_aarch64::QReg(9), ptr(sp, 208));
+    stp(Xbyak_aarch64::QReg(10), Xbyak_aarch64::QReg(11), ptr(sp, 240));
+    stp(Xbyak_aarch64::QReg(12), Xbyak_aarch64::QReg(13), ptr(sp, 272));
+    stp(Xbyak_aarch64::QReg(14), Xbyak_aarch64::QReg(15), ptr(sp, 304));
+    stp(Xbyak_aarch64::QReg(16), Xbyak_aarch64::QReg(17), ptr(sp, 336));
+    stp(Xbyak_aarch64::QReg(18), Xbyak_aarch64::QReg(19), ptr(sp, 368));
+    stp(Xbyak_aarch64::QReg(20), Xbyak_aarch64::QReg(21), ptr(sp, 400));
+    stp(Xbyak_aarch64::QReg(22), Xbyak_aarch64::QReg(23), ptr(sp, 432));
+    stp(Xbyak_aarch64::QReg(24), Xbyak_aarch64::QReg(25), ptr(sp, 464));
+    stp(Xbyak_aarch64::QReg(26), Xbyak_aarch64::QReg(27), ptr(sp, 496));
+    stp(Xbyak_aarch64::QReg(28), Xbyak_aarch64::QReg(29), ptr(sp, 528));
+    stp(Xbyak_aarch64::QReg(30), Xbyak_aarch64::QReg(31), ptr(sp, 560));
+    // Record the replay PC (this function's guest address) and park kind 2 so
+    // XThread::Save re-enters here on restore without reloading a JIT register
+    // spill (guest state is fully in the PPCContext at a function entry).
+    mov(x16, static_cast<uint64_t>(current_guest_function_));
+    str(w16, ptr(x19, static_cast<uint32_t>(offsetof(
+                          A64BackendContext, savestate_replay_pc))));
+    mov(w16, 2);
+    str(w16, ptr(x19, static_cast<uint32_t>(offsetof(
+                          A64BackendContext, savestate_park_kind))));
+    // SavestateParkHost(PPCContext*) marks this thread parked and self-suspends
+    // until the savestate flow thaws it. x19-x28 are callee-saved so the
+    // context/membase registers survive the call; x30 was stored above.
+    mov(x9, reinterpret_cast<uint64_t>(&A64Backend::g_savestate_park_gen));
+    ldr(w1, ptr(x9));
+    mov(x0, x20);
+    mov(x16, reinterpret_cast<uint64_t>(&A64Backend::SavestateParkHost));
+    blr(x16);
+    // Reload everything the park call may have clobbered.
+    ldp(x0, x1, ptr(sp, 0));
+    ldp(x2, x3, ptr(sp, 16));
+    ldp(x4, x5, ptr(sp, 32));
+    ldp(x6, x7, ptr(sp, 48));
+    ldr(x8, ptr(sp, 64));
+    ldp(Xbyak_aarch64::QReg(0), Xbyak_aarch64::QReg(1), ptr(sp, 80));
+    ldp(Xbyak_aarch64::QReg(2), Xbyak_aarch64::QReg(3), ptr(sp, 112));
+    ldp(Xbyak_aarch64::QReg(4), Xbyak_aarch64::QReg(5), ptr(sp, 144));
+    ldp(Xbyak_aarch64::QReg(6), Xbyak_aarch64::QReg(7), ptr(sp, 176));
+    ldp(Xbyak_aarch64::QReg(8), Xbyak_aarch64::QReg(9), ptr(sp, 208));
+    ldp(Xbyak_aarch64::QReg(10), Xbyak_aarch64::QReg(11), ptr(sp, 240));
+    ldp(Xbyak_aarch64::QReg(12), Xbyak_aarch64::QReg(13), ptr(sp, 272));
+    ldp(Xbyak_aarch64::QReg(14), Xbyak_aarch64::QReg(15), ptr(sp, 304));
+    ldp(Xbyak_aarch64::QReg(16), Xbyak_aarch64::QReg(17), ptr(sp, 336));
+    ldp(Xbyak_aarch64::QReg(18), Xbyak_aarch64::QReg(19), ptr(sp, 368));
+    ldp(Xbyak_aarch64::QReg(20), Xbyak_aarch64::QReg(21), ptr(sp, 400));
+    ldp(Xbyak_aarch64::QReg(22), Xbyak_aarch64::QReg(23), ptr(sp, 432));
+    ldp(Xbyak_aarch64::QReg(24), Xbyak_aarch64::QReg(25), ptr(sp, 464));
+    ldp(Xbyak_aarch64::QReg(26), Xbyak_aarch64::QReg(27), ptr(sp, 496));
+    ldp(Xbyak_aarch64::QReg(28), Xbyak_aarch64::QReg(29), ptr(sp, 528));
+    ldp(Xbyak_aarch64::QReg(30), Xbyak_aarch64::QReg(31), ptr(sp, 560));
+    add(sp, sp, 608);
+    L(no_park);
+  }
+#endif
+
   // ========================================================================
   // BODY
   // ========================================================================

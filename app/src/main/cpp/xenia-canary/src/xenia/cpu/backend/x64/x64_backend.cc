@@ -11,12 +11,14 @@
 
 #include <array>
 #include <cstddef>
+#include <cstring>
 
 #include "third_party/capstone/include/capstone/capstone.h"
 #include "third_party/capstone/include/capstone/x86.h"
 
 #include "xenia/base/exception_handler.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/threading.h"
 #include "xenia/cpu/backend/x64/x64_assembler.h"
 #include "xenia/cpu/backend/x64/x64_code_cache.h"
 #include "xenia/cpu/backend/x64/x64_emitter.h"
@@ -701,6 +703,61 @@ HostToGuestThunk X64HelperEmitter::EmitHostToGuestThunk() {
   mov(rax, rcx);
   mov(rsi, rdx);                                                    // context
   mov(rdi, ptr[rdx + offsetof(ppc::PPCContext, virtual_membase)]);  // membase
+  // Savestate:恢复出的线程首次进入 guest 前,一次性重载 park 时
+  // 溢出的活跃 JIT 寄存器(rbx/r10-r15 + xmm4-15),使重放的导出调用返回
+  // 后调用者函数的寄存器状态与冻结时一致。r10/r11 可作草稿(宿主外层
+  // 调用者不要求保留易失寄存器)。
+  {
+    Xbyak::Label no_reload;
+    // 32 位加载,避免把相邻字段(replay_pc)带进比较。
+    mov(r10d, GetBackendCtxPtr(
+                  offsetof(X64BackendContext, savestate_restore_pending)));
+    cmp(r10d, 0);
+    je(no_reload, Xbyak::CodeGenerator::T_NEAR);
+    mov(r10d, 0);
+    mov(GetBackendCtxPtr(
+            offsetof(X64BackendContext, savestate_restore_pending)),
+        r10d);
+    mov(rbx, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              0 * 8));
+    mov(r10, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              1 * 8));
+    mov(r11, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              2 * 8));
+    mov(r12, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              3 * 8));
+    mov(r13, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              4 * 8));
+    mov(r14, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              5 * 8));
+    mov(r15, GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                              6 * 8));
+    vmovups(xmm4, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                   0 * 16));
+    vmovups(xmm5, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                   1 * 16));
+    vmovups(xmm6, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                   2 * 16));
+    vmovups(xmm7, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                   3 * 16));
+    vmovups(xmm8, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                   4 * 16));
+    vmovups(xmm9, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                   5 * 16));
+    vmovups(xmm10, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                    6 * 16));
+    vmovups(xmm11, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                    7 * 16));
+    vmovups(xmm12, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                    8 * 16));
+    vmovups(xmm13, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                    9 * 16));
+    vmovups(xmm14, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                    10 * 16));
+    vmovups(xmm15, GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                    11 * 16));
+    L(no_reload);
+  }
   mov(rcx, r8);  // return address
   call(rax);
   vzeroupper();
@@ -797,10 +854,120 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
   // Save off volatile registers.
   EmitSaveVolatileRegs();
 
+  // Savestate 协作停靠:thunk 入口 = 安全点。先溢出调用者(JIT
+  // 函数)的活跃 HIR 寄存器(rbx/r10-r15 + xmm4-15;rsi/rdi 是 ctx/membase
+  // 由 thunk 约定保持)到后端上下文,记录 thunk 返回地址(指向 JIT 调用
+  // 点,恢复时映射回 guest PC)并递增 host_call_depth;若冻结旗标置位则
+  // 以 park kind 1 自停靠(暂停语义:返回后继续执行导出调用)。
+  {
+    Xbyak::Label no_park;
+    mov(rax, GetBackendCtxPtr(
+                 offsetof(X64BackendContext, savestate_park_flag_addr)));
+    test(rax, rax);
+    jz(no_park, Xbyak::CodeGenerator::T_NEAR);
+    // 溢出活跃 HIR 寄存器(每次转换都做,快照因此始终新鲜)。
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               0 * 8),
+        rbx);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               1 * 8),
+        r10);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               2 * 8),
+        r11);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               3 * 8),
+        r12);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               4 * 8),
+        r13);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               5 * 8),
+        r14);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_gprs) +
+                               6 * 8),
+        r15);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 0 * 16),
+            xmm4);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 1 * 16),
+            xmm5);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 2 * 16),
+            xmm6);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 3 * 16),
+            xmm7);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 4 * 16),
+            xmm8);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 5 * 16),
+            xmm9);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 6 * 16),
+            xmm10);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 7 * 16),
+            xmm11);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 8 * 16),
+            xmm12);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 9 * 16),
+            xmm13);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 10 * 16),
+            xmm14);
+    vmovups(GetBackendCtxPtr(offsetof(X64BackendContext, saved_vecs) +
+                                 11 * 16),
+            xmm15);
+    // 捕获返回地址(此帧之上的返回地址指向 JIT 调用点)。
+    mov(rax, qword[rsp + StackLayout::THUNK_STACK_SIZE]);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, saved_host_lr)),
+        rax);
+    mov(ecx, GetBackendCtxPtr(offsetof(X64BackendContext, host_call_depth)));
+    add(ecx, 1);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, host_call_depth)),
+        ecx);
+    // 冻结旗标检查。
+    mov(rax, GetBackendCtxPtr(
+                  offsetof(X64BackendContext, savestate_park_flag_addr)));
+    cmp(dword[rax], 0);
+    je(no_park);
+    mov(edx, 1);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, savestate_park_kind)),
+        edx);
+    mov(rcx, GetContextReg());
+    mov(rax, reinterpret_cast<uintptr_t>(&X64Backend::g_savestate_park_gen));
+    mov(edx, dword[rax]);
+    mov(rax, reinterpret_cast<uintptr_t>(&X64Backend::SavestateParkHost));
+    call(rax);
+    vzeroupper();
+    L(no_park);
+    // 上面的路径(深度维护用的 ecx 或停靠调用)破坏了 rcx(导出目标);
+    // 从 thunk 保存区无条件重载。
+    mov(rcx, qword[rsp + offsetof(StackLayout::Thunk, r[1])]);
+  }
+
   mov(rax, rcx);              // function
   mov(rcx, GetContextReg());  // context
   call(rax);
 
+  // Savestate:离开宿主代码(host threads 的旗标地址为空,跳过)。
+  {
+    Xbyak::Label no_depth;
+    mov(rcx, GetBackendCtxPtr(
+                 offsetof(X64BackendContext, savestate_park_flag_addr)));
+    test(rcx, rcx);
+    jz(no_depth, Xbyak::CodeGenerator::T_NEAR);
+    mov(ecx, GetBackendCtxPtr(offsetof(X64BackendContext, host_call_depth)));
+    sub(ecx, 1);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, host_call_depth)),
+        ecx);
+    L(no_depth);
+  }
   EmitLoadVolatileRegs();
   // Host callbacks may change MXCSR. Restore the guest scalar rounding mode
   // so later guest FP ops observe the correct PPC rounding state.
@@ -1794,6 +1961,73 @@ void X64Backend::InitializeBackendContext(void* ctx) {
   bctx->Ox1000 = 0x1000;
   bctx->guest_tick_count = Clock::GetGuestTickCountPointer();
   bctx->reserve_helper_ = &reserve_helper_;
+  // Savestate 协作停靠字段清零;park_flag_addr 保持 null(宿主
+  // worker 永不停靠),XThread::Create 对真正的 guest 线程再置位。
+  bctx->saved_host_lr = 0;
+  bctx->host_call_depth = 0;
+  bctx->savestate_parked.store(0, std::memory_order_relaxed);
+  bctx->savestate_restore_pending = 0;
+  bctx->savestate_replay_pc = 0;
+  bctx->savestate_park_kind = 0;
+  bctx->savestate_park_flag_addr = nullptr;
+  std::memset(bctx->saved_gprs, 0, sizeof(bctx->saved_gprs));
+  std::memset(bctx->saved_vecs, 0, sizeof(bctx->saved_vecs));
+}
+
+// Savestate 协作停靠,与 A64Backend::SavestateParkHost 同构。
+std::atomic<uint32_t> X64Backend::g_savestate_park_flag{0};
+std::atomic<uint32_t> X64Backend::g_savestate_park_gen{0};
+
+void X64Backend::SavestateParkHost(void* raw_context, uint32_t seen_gen) {
+  // 关闭 flag TOCTOU:若本线程看到的冻结已被解冻(旗标清零或代数已翻新),
+  // 不能自挂起 —— 没人会来唤醒。
+  if (g_savestate_park_flag.load(std::memory_order_acquire) == 0 ||
+      g_savestate_park_gen.load(std::memory_order_acquire) != seen_gen) {
+    return;
+  }
+  auto* bc = reinterpret_cast<X64BackendContext*>(
+      reinterpret_cast<intptr_t>(raw_context) -
+      static_cast<intptr_t>(sizeof(X64BackendContext)));
+  bc->savestate_parked.store(1, std::memory_order_release);
+  auto* thread = xe::threading::Thread::GetCurrentThread();
+  if (thread) {
+    thread->Suspend(nullptr);
+  }
+  // 由 savestate 解冻路径唤醒。
+  bc->savestate_parked.store(0, std::memory_order_release);
+}
+
+uint32_t X64Backend::SavestateHostLrToGuestPc(uint64_t host_lr) {
+  if (!host_lr) {
+    return 0;
+  }
+  auto* fn = code_cache_->LookupFunction(static_cast<uintptr_t>(host_lr));
+  if (!fn) {
+    return 0;
+  }
+  return static_cast<uint32_t>(
+      fn->MapMachineCodeToGuestAddress(static_cast<uintptr_t>(host_lr)));
+}
+
+BackendSavestateThread X64Backend::savestate_thread(void* guest_ctx) {
+  auto* bc = BackendContextForGuestContext(guest_ctx);
+  BackendSavestateThread t;
+  t.parked = &bc->savestate_parked;
+  t.host_call_depth = &bc->host_call_depth;
+  t.park_kind = &bc->savestate_park_kind;
+  t.replay_pc = &bc->savestate_replay_pc;
+  t.saved_host_lr = &bc->saved_host_lr;
+  t.park_flag_addr = &bc->savestate_park_flag_addr;
+  t.restore_pending = &bc->savestate_restore_pending;
+  t.saved_gprs = bc->saved_gprs;
+  t.saved_vecs = &bc->saved_vecs[0][0];
+  t.saved_vec_count = 12;
+  return t;
+}
+
+void X64Backend::savestate_thread_set_parkable(void* guest_ctx) {
+  BackendContextForGuestContext(guest_ctx)->savestate_park_flag_addr =
+      &g_savestate_park_flag;
 }
 void X64Backend::DeinitializeBackendContext(void* ctx) {
   X64BackendContext* bctx = BackendContextForGuestContext(ctx);

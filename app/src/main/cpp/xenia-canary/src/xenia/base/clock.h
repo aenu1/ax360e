@@ -61,6 +61,22 @@ class Clock {
   // Sets the guest time scalar, adjusting tick and wall clock speed.
   // Ex: 1x=normal, 2x=double speed, 1/2x=half speed.
   static void set_guest_time_scalar(double scalar);
+
+  // Freezes the guest wall/interrupt clock accumulation (the guest
+  // experiences a pause as zero elapsed time). Without this a menu pause
+  // makes the guest clock jump by the pause duration, breaking FMV A/V
+  // sync and time-based game logic after the resume.
+  static void PauseGuestClock();
+  static void ResumeGuestClock();
+  // Savestate support: capture the accumulated guest tick counter
+  // and the guest interrupt time, and rewind both on restore, so time-based
+  // guest state (deadlines, fence watchdogs, animation clocks) resumes from
+  // the save-time instant instead of jumping forward by the whole save->
+  // load play session. Returns false when the clock runs unscaled/host-
+  // driven and cannot be rewound.
+  static bool SaveGuestClockTicks(uint64_t* out_ticks,
+                                  uint64_t* out_interrupt_time);
+  static bool RestoreGuestClockTicks(uint64_t ticks, uint64_t interrupt_time);
   // Get the tick ration between host and guest including time scaling if set.
   static std::pair<uint64_t, uint64_t> guest_tick_ratio();
   // Guest ticks-per-second.

@@ -20,6 +20,9 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#if XE_PLATFORM_AX360E
+#include <ucontext.h>
+#endif
 #if XE_PLATFORM_LINUX
 #include <linux/futex.h>
 #endif
@@ -1623,6 +1626,19 @@ class PosixThread final : public PosixConditionHandle<Thread> {
   void Terminate(int exit_code) override { handle_.Terminate(exit_code); }
 
   void WaitSuspended() { handle_.WaitSuspended(); }
+
+#if XE_PLATFORM_AX360E
+  // Record the PC captured by the suspend signal handler.
+  void store_interrupted_pc(uintptr_t pc) {
+    interrupted_pc_.store(pc, std::memory_order_release);
+  }
+  uint64_t suspended_interrupted_pc() const override {
+    return interrupted_pc_.load(std::memory_order_acquire);
+  }
+
+ private:
+  std::atomic<uintptr_t> interrupted_pc_{0};
+#endif
 };
 
 thread_local PosixThread* current_thread_ = nullptr;
@@ -1742,6 +1758,15 @@ static void signal_handler(int signal, siginfo_t* info, void* context) {
         // before the thread has initialized or after it has exited
         return;
       }
+#if XE_PLATFORM_AX360E
+      // Capture the interrupted PC so the savestate logic can tell
+      // guest JIT code from host code while the thread is suspended.
+      if (context) {
+        auto* uc = static_cast<ucontext_t*>(context);
+        current_thread_->store_interrupted_pc(
+            static_cast<uintptr_t>(uc->uc_mcontext.pc));
+      }
+#endif
       current_thread_->WaitSuspended();
     } break;
     case SignalType::kThreadUserCallback: {

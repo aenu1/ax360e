@@ -183,11 +183,11 @@ class CommandProcessor {
                        uint32_t n_values);
 
   bool is_paused() const { return paused_; }
-  void Pause();
+  bool Pause();  // false = worker did not quiesce; abort the pause
   void Resume();
 
-  bool Save(ByteStream* stream);
-  bool Restore(ByteStream* stream);
+  virtual bool Save(ByteStream* stream);
+  virtual bool Restore(ByteStream* stream);
 
  protected:
   struct IndexBufferInfo {
@@ -296,6 +296,11 @@ class CommandProcessor {
   virtual uint64_t GetCompletedSubmission() const { return 0; }
 
   virtual void OnPrimaryBufferEnd() {}
+
+  // (Windows 修复) 每次执行主缓冲命令前调用。读档恢复后宿主侧 GPU 缓存
+  // (纹理/渲染目标/EDRAM)仍是读档前游戏的数据,而 guest 内存已恢复成存档
+  // 时刻内容,必须在执行任何恢复出的命令前失效这些缓存,否则画面缺失/黑屏。
+  virtual void OnPrimaryBufferBegin() {}
 
   // TODO(boma): Add tracking for EVENT_WRITE_EXT reports.
   using ReportHandle = uint64_t;
@@ -609,11 +614,14 @@ class CommandProcessor {
   uint32_t read_ptr_writeback_ptr_ = 0;
 
   std::unique_ptr<xe::threading::Event> write_ptr_index_event_;
-  // (ax360e) Soft pause: the worker waits on this EVENT (not Thread::Suspend
+  // Soft pause: the worker waits on this EVENT (not Thread::Suspend
   // - a Resume landing before the worker suspends would be lost forever,
   // while an early event Set() is remembered).
   std::unique_ptr<xe::threading::Event> pause_resume_event_;
   std::atomic<uint32_t> write_ptr_index_;
+  // One-shot diagnostic: log the first post-restore ring
+  // consumption (whether the restored pending delta is executed at all).
+  bool cp_restore_log_pending_ = false;
 
   uint64_t bin_select_ = 0xFFFFFFFFull;
   uint64_t bin_mask_ = 0xFFFFFFFFull;

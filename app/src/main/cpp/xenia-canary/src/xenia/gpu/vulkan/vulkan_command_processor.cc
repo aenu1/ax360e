@@ -15,6 +15,7 @@
 #include "xenia/apu/audio_system.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_order.h"
+#include "xenia/base/byte_stream.h"
 #include "xenia/base/frame_stats.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -4707,6 +4708,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;
+      XELOGI("ax360e: VulkanCP deferred cache clear executing (frame {})",
+             frame_current_);
 
       DestroyScratchBuffer();
 
@@ -6197,6 +6200,53 @@ uint32_t VulkanCommandProcessor::WriteTransientTextureBindings(
   }
   assert_not_zero(descriptor_set_write_count);
   return descriptor_set_write_count;
+}
+
+// Savestate trailer version for backend-specific fields appended by
+// VulkanCommandProcessor::Save.
+constexpr uint32_t kVulkanSavestateVersion = 1;
+
+bool VulkanCommandProcessor::Save(ByteStream* stream) {
+  if (!CommandProcessor::Save(stream)) {
+    return false;
+  }
+  // The pipeline information itself is guest-side state saved by
+  // GraphicsSystem::Save (the full GPU register file: mode registers,
+  // surface/format configurations, shader constant banks, fetch constants)
+  // plus the base CommandProcessor ring/counter state. Host Vulkan
+  // pipelines are content-addressed by those register values and by the
+  // translated shaders of the (restored) modules, so nothing host-side
+  // needs to be serialized here - only the version marker for future
+  // backend-specific fields.
+  stream->Write<uint32_t>(kVulkanSavestateVersion);
+  return true;
+}
+
+bool VulkanCommandProcessor::Restore(ByteStream* stream) {
+  if (!CommandProcessor::Restore(stream)) {
+    return false;
+  }
+  const uint32_t version = stream->Read<uint32_t>();
+  if (version != kVulkanSavestateVersion) {
+    XELOGE("VulkanCommandProcessor::Restore: savestate version {} != {}",
+           version, kVulkanSavestateVersion);
+    return false;
+  }
+  // Destroy the current frame's pipelines and bindings and rebuild them
+  // from the restored state: cache_clear_requested_ is processed at the end
+  // of the first frame on the CP worker thread (where the Vulkan queues,
+  // command buffers and pools are owned). It destroys the swap
+  // framebuffers, the per-frame command pools, the transient descriptor
+  // pools and the uniform buffer pool, and clears the texture / render
+  // target / primitive / shared-memory caches that were built from
+  // pre-restore guest memory. The content-addressed pipeline cache is kept
+  // - its keys are the restored register values and the translated shaders,
+  // which the restored guest memory still matches - so pipelines are
+  // revalidated rather than recompiled. The base Restore already dropped
+  // the stale active shader pointers; the next packets re-bind everything
+  // from the restored register file.
+  cache_clear_requested_ = true;
+  return true;
 }
 
 #define COMMAND_PROCESSOR VulkanCommandProcessor

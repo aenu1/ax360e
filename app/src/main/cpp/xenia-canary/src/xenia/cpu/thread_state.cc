@@ -25,18 +25,20 @@ thread_local ThreadState* thread_state_ = nullptr;
 
 #if !XE_PLATFORM_WIN32
         struct PackedContext {
-            XE_MAYBE_UNUSED uint64_t backend_data[32];//分配256字节給CPU后端使用
+            // Enlarged to 768 bytes: the a64 backend context carries a
+            // savestate register spill area (see A64BackendContext).
+            XE_MAYBE_UNUSED uint64_t backend_data[96];
             ppc::PPCContext ctx;
         };
 
-        static_assert(sizeof(PackedContext) == sizeof(ppc::PPCContext)+256);
+        static_assert(sizeof(PackedContext) == sizeof(ppc::PPCContext)+768);
         static void* AllocateContext() {
             PackedContext* ptr=memory::AlignedAlloc<PackedContext>(64);
             return &ptr->ctx;
         }
 
         static void FreeContext(void* ctx) {
-            void* ptr=reinterpret_cast<uint8_t*>( ctx)-256;
+            void* ptr=reinterpret_cast<uint8_t*>( ctx)-768;
             memory::AlignedFree(ptr);
         }
 #else

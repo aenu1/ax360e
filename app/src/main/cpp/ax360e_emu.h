@@ -59,6 +59,9 @@ protected:
 public:
     void UpdateSurface();
     void Paint();
+    // Retire the presenter surface (swapchain) before the
+    // ANativeWindow behind it is released. UI-thread only.
+    void RetireSurfaceFromUIThread();
 };
 
 class android_menu_item final : public xe::ui::MenuItem {

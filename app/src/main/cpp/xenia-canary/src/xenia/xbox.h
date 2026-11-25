@@ -31,6 +31,7 @@ typedef uint32_t X_STATUS;
 #define XSUCCEEDED(s)     ((s & 0xC0000000) == 0)
 #define XFAILED(s)        (!XSUCCEEDED(s))
 #define X_STATUS_SUCCESS                                ((X_STATUS)0x00000000L)
+#define X_STATUS_SUSPEND_COUNT_EXCEEDED                 ((X_STATUS)0xC000004AL)
 #define X_STATUS_ABANDONED_WAIT_0                       ((X_STATUS)0x00000080L)
 #define X_STATUS_USER_APC                               ((X_STATUS)0x000000C0L)
 #define X_STATUS_ALERTED                                ((X_STATUS)0x00000101L)

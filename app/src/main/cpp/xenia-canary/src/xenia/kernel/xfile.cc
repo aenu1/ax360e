@@ -11,6 +11,7 @@
 #include "xenia/vfs/virtual_file_system.h"
 
 #include "xenia/base/byte_stream.h"
+#include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
 
 namespace xe {
@@ -111,6 +112,16 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                              uint32_t buffer_length, uint64_t byte_offset,
                              uint32_t* out_bytes_read, uint32_t apc_context,
                              bool notify_completion) {
+  // (Windows 修复) 读档恢复出的 XFile 若重开底层文件失败,XFile::Restore
+  // 会带着空 file_ 返回;这里无判空直接调用会 AV(实测:读档后游戏读
+  // 存档时打开的文件,顶层异常过滤器弹 "Unhandled Exception in Xenia")。
+  // 按 I/O 错误返回,让游戏自己处理,而不是崩掉宿主。
+  if (!file_) {
+    if (out_bytes_read) {
+      *out_bytes_read = 0;
+    }
+    return X_STATUS_NO_SUCH_FILE;
+  }
   if (byte_offset == uint64_t(-1)) {
     // Read from current position.
     byte_offset = position_;
@@ -269,6 +280,14 @@ X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
   }
 
   size_t bytes_written = 0;
+  // (Windows 修复) 空 file_ 防护,见 ReadInternal:恢复失败的文件按
+  // I/O 错误返回而不是 AV。
+  if (!file_) {
+    if (out_bytes_written) {
+      *out_bytes_written = 0;
+    }
+    return X_STATUS_NO_SUCH_FILE;
+  }
   X_STATUS result = file_->WriteSync(
       std::span<uint8_t>(memory()->TranslateVirtual(buffer_guest_address),
                          buffer_length),
@@ -294,6 +313,10 @@ X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
 
 X_STATUS XFile::SetLength(size_t length) {
   std::lock_guard<std::mutex> lock(file_lock_);
+  // (Windows 修复) 空 file_ 防护,见 ReadInternal。
+  if (!file_) {
+    return X_STATUS_NO_SUCH_FILE;
+  }
   return file_->SetLength(length);
 }
 X_STATUS XFile::Rename(const std::filesystem::path file_path) {
@@ -361,7 +384,10 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state,
       nullptr, abs_path, vfs::FileDisposition::kOpen, access, is_directory,
       false, &vfs_file, &action);
   if (XFAILED(res)) {
-    // XELOGE("Failed to open XFile: error {:08X}", res);
+    // (Windows 诊断) 恢复时重开失败的文件会以空 file_ 存活,后续读写按
+    // I/O 错误返回(见 ReadInternal);这里必须留下失败痕迹。
+    XELOGW("savestate: XFile {:08X} reopen failed ({:08X}): {}",
+           file->handle(), static_cast<uint32_t>(res), abs_path);
     return object_ref<XFile>(file);
   }
 

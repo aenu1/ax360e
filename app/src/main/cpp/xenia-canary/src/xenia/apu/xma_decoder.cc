@@ -251,6 +251,73 @@ int XmaDecoder::GetContextId(uint32_t guest_ptr) {
   return (guest_ptr - context_data_first_ptr_) >> 6;
 }
 
+void XmaDecoder::Save(ByteStream* stream) {
+  constexpr uint32_t kVersion = 1;
+  stream->Write<uint32_t>(kVersion);
+  // MMIO register file (host shadow of the decoder registers).
+  stream->Write<uint32_t>(uint32_t(XmaRegisterFile::kRegisterCount));
+  stream->Write(register_file_.values,
+                XmaRegisterFile::kRegisterCount * sizeof(uint32_t));
+  // Context array placement (fixed at setup per title).
+  stream->Write<uint32_t>(context_data_first_ptr_);
+  stream->Write<uint32_t>(context_data_last_ptr_);
+  // Context allocation/enable bits (host bookkeeping; the context DATA is
+  // in guest memory).
+  stream->Write<uint32_t>(kContextCount);
+  for (uint32_t i = 0; i < kContextCount; ++i) {
+    stream->Write<uint8_t>(contexts_[i]->is_allocated() ? 1 : 0);
+    stream->Write<uint8_t>(contexts_[i]->is_enabled() ? 1 : 0);
+  }
+  auto& bitmap = context_bitmap_.data();
+  stream->Write<uint32_t>(uint32_t(bitmap.size()));
+  for (uint64_t word : bitmap) {
+    stream->Write<uint64_t>(word);
+  }
+}
+
+bool XmaDecoder::Restore(ByteStream* stream) {
+  if (stream->Read<uint32_t>() != 1) {
+    XELOGE("XmaDecoder::Restore: version mismatch");
+    return false;
+  }
+  if (stream->Read<uint32_t>() != uint32_t(XmaRegisterFile::kRegisterCount)) {
+    XELOGE("XmaDecoder::Restore: register count mismatch");
+    return false;
+  }
+  stream->Read(register_file_.values,
+               XmaRegisterFile::kRegisterCount * sizeof(uint32_t));
+  context_data_first_ptr_ = stream->Read<uint32_t>();
+  context_data_last_ptr_ = stream->Read<uint32_t>();
+  if (stream->Read<uint32_t>() != kContextCount) {
+    XELOGE("XmaDecoder::Restore: context count mismatch");
+    return false;
+  }
+  for (uint32_t i = 0; i < kContextCount; ++i) {
+    const bool allocated = stream->Read<uint8_t>() != 0;
+    const bool enabled = stream->Read<uint8_t>() != 0;
+    contexts_[i]->set_is_allocated(allocated);
+    contexts_[i]->set_is_enabled(enabled);
+    if (allocated && enabled) {
+      // Re-arm the enabled contexts the same way a guest MMIO enable does.
+      contexts_[i]->Enable();
+    }
+  }
+  const uint32_t word_count = stream->Read<uint32_t>();
+  auto& bitmap = context_bitmap_.data();
+  if (word_count != uint32_t(bitmap.size())) {
+    XELOGE("XmaDecoder::Restore: bitmap size mismatch");
+    return false;
+  }
+  for (uint64_t& word : bitmap) {
+    word = stream->Read<uint64_t>();
+  }
+  // Wake the worker: restored contexts may have pending work.
+  if (work_event_) {
+    work_event_->Set();
+  }
+  return true;
+}
+
 uint32_t XmaDecoder::AllocateContext() {
   size_t index = context_bitmap_.Acquire();
   if (index == -1) {
@@ -266,10 +333,19 @@ uint32_t XmaDecoder::AllocateContext() {
 
 void XmaDecoder::ReleaseContext(uint32_t guest_ptr) {
   auto context_id = GetContextId(guest_ptr);
-  assert_true(context_id >= 0);
-
+  if (context_id < 0) {
+    // After a savestate restore the context table is fresh while
+    // game memory still references old contexts; the release assert killed
+    // the process. Tolerate the stale release.
+    XELOGW("XMA: ReleaseContext for unknown guest ptr {:08X}", guest_ptr);
+    return;
+  }
   XmaContext& context = *contexts_[context_id];
-  assert_true(context.is_allocated());
+  if (!context.is_allocated()) {
+    XELOGW("XMA: ReleaseContext for unallocated ctx {} (ptr {:08X})",
+           context_id, guest_ptr);
+    return;
+  }
   context.Release();
   context_bitmap_.Release(context_id);
 }
@@ -403,20 +479,28 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
   }
 }
 
-void XmaDecoder::Pause() {
+bool XmaDecoder::Pause() {
   if (paused_) {
-    return;
+    return true;
   }
   paused_ = true;
 
-  // (ax360e) Wake the worker if it's parked idle (no active XMA contexts) so
-  // it can reach the pause check and ack - otherwise the fence deadlocks the
-  // pauser (XenDroid). Bounded wait: with inline decoding nothing signals
-  // the fence, and the pause runs on the Android UI thread.
+  // Wake the worker so it can observe paused_ - it may be sleeping
+  // on work_event_ waiting for the next context kick.
   if (work_event_) {
     work_event_->Set();
   }
-  pause_fence_.WaitFor(std::chrono::milliseconds(1000));
+  // Generous wait (guests still running while we wait so a
+  // mid-callback worker can finish); direct suspension as the last resort.
+  if (!pause_fence_.WaitFor(std::chrono::milliseconds(3000))) {
+    XELOGW("XmaDecoder::Pause: worker didn't reach the pause fence in 3s");
+    paused_ = false;
+    // Same race as AudioSystem: release a worker that parked after the
+    // timeout.
+    resume_fence_.Signal();
+    return false;
+  }
+  return true;
 }
 
 void XmaDecoder::Resume() {

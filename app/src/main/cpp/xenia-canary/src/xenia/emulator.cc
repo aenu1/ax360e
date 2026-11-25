@@ -7,12 +7,22 @@
  ******************************************************************************
  */
 
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <unordered_set>
+#include <cstdio>
+#include <filesystem>
 #include <ranges>
+#include <thread>
+#include <vector>
 
 #include "xenia/emulator.h"
 
 #include "config.h"
 #include "third_party/fmt/include/fmt/format.h"
+#include "third_party/zlib-ng/zlib-ng.h"
 #include "third_party/tabulate/single_include/tabulate/tabulate.hpp"
 #include "third_party/zarchive/include/zarchive/zarchivecommon.h"
 #include "third_party/zarchive/include/zarchive/zarchivewriter.h"
@@ -1321,8 +1331,943 @@ X_STATUS Emulator::CreateZarchivePackage(
   return X_STATUS_SUCCESS;
 }
 
+#if XE_PLATFORM_AX360E || XE_PLATFORM_WIN32
+// ---------------------------------------------------------------------
+// Savestate orchestration (Android 协作停靠 + Windows/x64 同款)。
+//
+// There is no win32-style stack walker on Android, so threads cannot be
+// stepped to a guest safe point from the outside. Instead every guest thread
+// is frozen at one of these points:
+//   1. Parked at a guest-to-host thunk entry: the thunk spills the live JIT
+//      register state into the backend context and self-suspends when the
+//      global park flag is set (A64Backend::SavestateParkHost /
+//      X64Backend::SavestateParkHost).
+//   2. Suspended while inside host code entered via the thunk
+//      (host_call_depth > 0): the thunk has already spilled the register
+//      state, and holding the global lock while suspending guarantees the
+//      thread is not inside a critical region.
+// (Windows) x64 后端实现了同构的停靠(经 Backend 虚接口),桌面存/读档在
+// 后端支持时走这条协作路径,取代有"步进期间跑真实 guest 代码"固有风险的
+// 挂起+步进路径(压测实测会崩,见 t/stress_savestate.sh 记录)。
+namespace {
+
+struct FrozenThreads {
+  std::vector<kernel::XThread*> parked;
+  std::vector<kernel::XThread*> host_suspended;
+};
+
+// Pause the subsystem workers for a savestate, retrying while the
+// audio worker executes long guest callbacks (FMV mix): a single 3s miss
+// must not abort the save/restore - during playback it can occupy the
+// worker for seconds at a stretch, which made boot-from-save silently
+// behave like a fresh launch.
+bool PauseSubsystemsForSavestate(Emulator* emulator) {
+  // FMV audio callbacks can run for a long stretch; keep retrying for up to
+  // ~60s (the UI shows a progress dialog meanwhile).
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    if (emulator->audio_system()->Pause()) {
+      if (emulator->graphics_system()->Pause()) {
+        return true;
+      }
+      emulator->graphics_system()->Resume();
+      emulator->audio_system()->Resume();
+    }
+    XELOGW("savestate: subsystem workers busy (attempt {}/20); retrying",
+           attempt + 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+  }
+  return false;
+}
+
+#if XE_PLATFORM_AX360E
+void ThawGuestThreads(cpu::backend::a64::A64Backend* a64_backend,
+                            kernel::KernelState* kernel_state,
+                            FrozenThreads& frozen);
+void AbortPark(
+    const std::vector<xe::kernel::object_ref<xe::kernel::XThread>>& threads);
+
+bool FreezeGuestThreads(cpu::backend::a64::A64Backend* a64_backend,
+                              kernel::KernelState* kernel_state,
+                              FrozenThreads& frozen,
+                              global_unique_lock_type& out_lock,
+                              kernel::XThread* exclude_thread = nullptr) {
+  auto* park_flag = &cpu::backend::a64::A64Backend::g_savestate_park_flag;
+
+  const auto now = [] { return std::chrono::steady_clock::now(); };
+
+  // A thread suspended while running pure guest code has no valid register
+  // spill (spills only happen at thunk entries), so the whole freeze must be
+  // retried. Suspension is signal-based and asynchronous: after Suspend()
+  // returns the thread may still run for a moment (and leave the thunk,
+  // dropping host_call_depth to 0) before it actually freezes. Detect the
+  // real freeze via the PC the suspend signal handler records, then re-check
+  // the spill state of the now-frozen thread.
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    park_flag->store(1, std::memory_order_release);
+    // New park generation: late arrivals from the previous freeze
+    // (flag read before the last clear) are rejected by SavestateParkHost.
+    cpu::backend::a64::A64Backend::g_savestate_park_gen.fetch_add(
+        1, std::memory_order_acq_rel);
+
+    auto threads =
+        kernel_state->object_table()->GetObjectsByType<kernel::XThread>(
+            kernel::XObject::Type::Thread);
+
+    const auto park_deadline = now() + std::chrono::seconds(6);
+
+    // Phase 1: wait until every running guest thread is either parked at a
+    // thunk entry or inside host code entered via the thunk.
+    bool phase1_ok = false;
+    while (true) {
+      bool all_ok = true;
+      for (auto thread : threads) {
+        if (!thread->is_guest_thread() || !thread->is_running()) {
+          continue;
+        }
+        // The caller may itself be a guest thread (Emulator::Pause
+        // from the exception callback): it is already stopped in host code
+        // and must not be waited for.
+        if (exclude_thread && thread.get() == exclude_thread) {
+          continue;
+        }
+        auto* bc = a64_backend->BackendContextForGuestContext(
+            thread->thread_state()->context());
+        if (bc->savestate_parked.load(std::memory_order_acquire)) {
+          continue;
+        }
+        if (bc->host_call_depth != 0) {
+          continue;
+        }
+        all_ok = false;
+        break;
+      }
+      if (all_ok) {
+        phase1_ok = true;
+        break;
+      }
+      if (now() > park_deadline) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!phase1_ok) {
+      for (auto thread : threads) {
+        if (!thread->is_guest_thread() || !thread->is_running()) {
+          continue;
+        }
+        auto* dbc = a64_backend->BackendContextForGuestContext(
+            thread->thread_state()->context());
+        const bool parked =
+            dbc->savestate_parked.load(std::memory_order_acquire) != 0;
+        XELOGE(
+            "unparked thread {:08X} '{}' parked={} depth={} "
+            "ctx_lr={:08X}",
+            thread->handle(), thread->name(), parked, dbc->host_call_depth,
+            static_cast<uint32_t>(thread->thread_state()->context()->lr));
+        // Diagnostic: a thread stuck in pure guest code (depth==0,
+        // not parked) never reaches a guest->host thunk. Briefly suspend it to
+        // capture the interrupted host PC and map it back to a guest PC so we
+        // can see exactly which guest code is spinning.
+        if (!parked && dbc->host_call_depth == 0) {
+          auto* host_thread = thread->thread();
+          const uint64_t old_pc = host_thread->suspended_interrupted_pc();
+          host_thread->Suspend(nullptr);
+          const auto diag_deadline = now() + std::chrono::seconds(2);
+          while (host_thread->suspended_interrupted_pc() == old_pc &&
+                 now() < diag_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          const uint64_t host_pc = host_thread->suspended_interrupted_pc();
+          const uint32_t guest_pc =
+              a64_backend->SavestateHostLrToGuestPc(host_pc);
+          XELOGE(
+              "stuck thread {:08X} '{}' host_pc={:016X} "
+              "guest_pc={:08X} ctx_lr={:08X}",
+              thread->handle(), thread->name(), host_pc, guest_pc,
+              static_cast<uint32_t>(thread->thread_state()->context()->lr));
+          host_thread->Resume(nullptr);
+        }
+      }
+      AbortPark(threads);
+      if (attempt + 1 < 6) {
+        // A guest thread is spinning in pure JIT code (a guest-side
+        // wait loop) and never reaches a guest->host thunk while its peers are
+        // parked. Resume everything, let the title run freely for a moment so
+        // the spinner's wait is satisfied and it moves on, then retry the park.
+        XELOGW(
+            "savestate: park timeout on attempt {}, running the game "
+            "and retrying",
+            attempt);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        continue;
+      }
+      XELOGE(
+          "savestate: timed out waiting for guest threads to park");
+      return false;
+    }
+
+    // Phase 2: grab the global lock (making sure nobody holds it), then freeze
+    // every guest thread that did not park itself. Holding the lock guarantees
+    // those threads are not inside a critical region.
+    XELOGI("freeze attempt {}: phase1 parked, acquiring global lock",
+           attempt);
+    auto lock = global_critical_region::AcquireDeferred();
+    const auto lock_deadline = now() + std::chrono::seconds(30);
+    while (!lock.try_lock()) {
+      if (now() > lock_deadline) {
+        AbortPark(threads);
+        XELOGE("savestate: timed out acquiring the global lock");
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    XELOGI("freeze attempt {}: global lock acquired, suspending threads",
+           attempt);
+    bool unsafe_freeze = false;
+    for (auto thread : threads) {
+      if (!thread->is_running()) {
+        continue;
+      }
+      // Host threads that execute guest code (Kernel Dispatch
+      // running deferred overlapped callbacks, the GPU frame limiter, ...)
+      // must ALSO stop during the freeze: they would otherwise mutate guest
+      // state concurrently with the frozen snapshot (observed as an instant,
+      // pause-length-independent corruption during FMV/loading - black
+      // screen at the next transition).
+      if (!thread->is_guest_thread()) {
+        if (thread->can_debugger_suspend() &&
+            thread.get() != exclude_thread) {
+          auto* host_thread = thread->thread();
+          if (host_thread) {
+            host_thread->Suspend(nullptr);
+            frozen.host_suspended.push_back(thread.get());
+          }
+        }
+        continue;
+      }
+      if (exclude_thread && thread.get() == exclude_thread) {
+        continue;
+      }
+      auto* bc = a64_backend->BackendContextForGuestContext(
+          thread->thread_state()->context());
+      if (bc->savestate_parked.load(std::memory_order_acquire)) {
+        frozen.parked.push_back(thread.get());
+        continue;
+      }
+      auto* host_thread = thread->thread();
+      const uint64_t old_pc = host_thread->suspended_interrupted_pc();
+      host_thread->Suspend(nullptr);
+      // Wait until the suspend signal handler actually ran (it records the
+      // interrupted PC), i.e. the thread is really frozen now.
+      const auto freeze_deadline = now() + std::chrono::seconds(2);
+      while (host_thread->suspended_interrupted_pc() == old_pc &&
+             now() < freeze_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      // Now the thread is frozen (or the wait timed out): re-check its spill
+      // state. Only host-side freezes carry a valid register spill.
+      if (bc->savestate_parked.load(std::memory_order_acquire) ||
+          bc->host_call_depth != 0) {
+        frozen.host_suspended.push_back(thread.get());
+      } else {
+        XELOGW(
+            "thread {:08X} '{}' froze in pure guest code; retrying "
+            "freeze",
+            thread->handle(), thread->name());
+        frozen.host_suspended.push_back(thread.get());
+        unsafe_freeze = true;
+      }
+    }
+
+    // Post-freeze verification: threads created while the creator
+    // was frozen mid-XThread::Create (host thread already launched) run wild
+    // during the frozen world and corrupt state. Re-scan and treat any
+    // running guest thread that is neither parked nor recorded as frozen as
+    // an unsafe freeze (retry).
+    {
+      auto verify = kernel_state->object_table()
+                        ->GetObjectsByType<kernel::XThread>(
+                            kernel::XObject::Type::Thread);
+      std::unordered_set<const kernel::XThread*> frozen_set;
+      for (auto t : frozen.parked) frozen_set.insert(t);
+      for (auto t : frozen.host_suspended) frozen_set.insert(t);
+      for (auto thread : verify) {
+        if (!thread->is_guest_thread() || !thread->is_running() ||
+            !thread->thread_state()) {
+          continue;
+        }
+        if (frozen_set.count(thread.get())) {
+          continue;
+        }
+        auto* vbc = a64_backend->BackendContextForGuestContext(
+            thread->thread_state()->context());
+        if (!vbc->savestate_parked.load(std::memory_order_acquire) &&
+            vbc->host_call_depth == 0) {
+          // Running pure guest code, un-frozen (a newcomer) - retry.
+          XELOGW("freeze verify: uncaught running thread {:08X}; "
+                 "retrying",
+                 thread->handle());
+          unsafe_freeze = true;
+          break;
+        }
+        // Inside host code but unrecorded: freeze it now.
+        if (!vbc->savestate_parked.load(std::memory_order_acquire)) {
+          thread->thread()->Suspend(nullptr);
+          frozen.host_suspended.push_back(thread.get());
+        }
+      }
+    }
+
+    if (unsafe_freeze) {
+      // Undo everything and let the game run again so the offending threads
+      // can reach a thunk entry on the next attempt.
+      lock.unlock();
+      ThawGuestThreads(a64_backend, kernel_state, frozen);
+      frozen.parked.clear();
+      frozen.host_suspended.clear();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      continue;
+    }
+
+    out_lock = std::move(lock);
+    XELOGI("freeze attempt {}: all threads frozen", attempt);
+    return true;
+  }
+
+  park_flag->store(0, std::memory_order_release);
+  XELOGE("savestate: could not freeze guest threads safely");
+  return false;
+}
+
+// Autopsy for a wedged game: when a pause aborts (subsystem worker
+// stuck in a guest callback => game logic dead), briefly suspend every
+// running guest thread, map its PC back to a guest address and log it.
+void DumpGuestThreadPCs(cpu::backend::a64::A64Backend* a64_backend,
+                              kernel::KernelState* kernel_state) {
+  auto threads = kernel_state->object_table()->GetObjectsByType<kernel::XThread>(
+      kernel::XObject::Type::Thread);
+  for (auto thread : threads) {
+    if (!thread->is_guest_thread()) {
+      continue;
+    }
+    if (!thread->is_running()) {
+      // Dead-but-registered threads: a producer that exited without
+      // signaling its consumers would wedge the whole game.
+      XELOGW("ax360e dump: thread {:08X} EXITED (guest)", thread->handle());
+      continue;
+    }
+    if (!thread->thread()) {
+      continue;
+    }
+    auto* host_thread = thread->thread();
+    const uint64_t old_pc = host_thread->suspended_interrupted_pc();
+    // Guest-side context: lr = which guest call site we're inside, r3 often
+    // carries the handle/object the wait is on.
+    uint32_t guest_lr = 0, guest_r3 = 0, guest_r4 = 0, guest_r5 = 0;
+    if (thread->thread_state() && thread->thread_state()->context()) {
+      guest_lr = static_cast<uint32_t>(
+          thread->thread_state()->context()->lr);
+      guest_r3 = static_cast<uint32_t>(
+          thread->thread_state()->context()->r[3]);
+      guest_r4 = static_cast<uint32_t>(
+          thread->thread_state()->context()->r[4]);
+      guest_r5 = static_cast<uint32_t>(
+          thread->thread_state()->context()->r[5]);
+    }
+    host_thread->Suspend(nullptr);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    const uint64_t pc = host_thread->suspended_interrupted_pc();
+    host_thread->Resume(nullptr);
+    const uint32_t guest_pc = a64_backend->SavestateHostLrToGuestPc(pc);
+    // Resolve r3 when it looks like a kernel handle: what object is this
+    // thread (likely) waiting on?
+#if 0
+    const char* wait_obj = "";
+    if (guest_r3 >= 0xF8000000) {
+      auto obj = kernel_state->object_table()->LookupObject<kernel::XObject>(
+          guest_r3, true);
+      if (obj) {
+        static const char* kTypeNames[] = {
+            "Undefined", "Enumerator", "Event",     "File",
+            "IOCompletion", "Module",   "Mutant",    "NotifyListener",
+            "Semaphore",  "Session",   "Socket",    "SymbolicLink",
+            "Thread",     "Timer",     "Device"};
+        unsigned t = static_cast<unsigned>(obj->type());
+        wait_obj = t < 15 ? kTypeNames[t] : "?";
+        // For events: is the object signaled RIGHT NOW? A signaled
+        // event with a still-waiting waiter = lost wakeup in the host wait;
+        // unsignaled = nobody ever set it (producer wedged/dead).
+        if (obj->type() == kernel::XObject::Type::Event) {
+          auto* ev = static_cast<kernel::XEvent*>(obj.get());
+          wait_obj = ev->IsHostSignaled() ? "Event[SIG]" : "Event[clear]";
+        }
+      } else {
+        wait_obj = "<dead handle>";
+      }
+    }
+    // Also resolve r4 as a handle when it looks like one.
+    const char* wait_obj4 = "";
+    if (guest_r4 >= 0xF8000000) {
+      auto obj4 = kernel_state->object_table()->LookupObject<kernel::XObject>(
+          guest_r4, true);
+      wait_obj4 = obj4 ? "<r4 obj>" : "";
+    }
+    XELOGW("ax360e dump: thread {:08X}{} host_pc={:016X} guest_pc={:08X} "
+           "ctx_lr={:08X} r3={:08X} r4={:08X} r5={:08X} {}{}",
+           thread->handle(), thread->is_guest_thread() ? "" : " <host>",
+           pc, guest_pc, guest_lr, guest_r3, guest_r4, guest_r5, wait_obj,
+           wait_obj4);
+#endif
+    // PCR -> KTHREAD chain sanity for this thread: the game reads
+    // r13=PCR, [PCR+0x100]=KTHREAD, then KTHREAD+0x58 (tick/clock used by
+    // spin-waiters) and +0x14C (thread id). A stale chain after restore
+    // freezes guest spin-wait clocks.
+    if (thread->pcr_ptr()) {
+      const auto* pcr_u32 = kernel_state->memory()->TranslateVirtual<
+          const uint32_t*>(thread->pcr_ptr() + 0x100);
+      if (pcr_u32) {
+        const uint32_t kthread_ptr = xe::load_and_swap<uint32_t>(pcr_u32);
+        const auto* kt = kernel_state->memory()->TranslateVirtual<const uint8_t*>(
+            kthread_ptr);
+        if (kt) {
+          const uint32_t tid = xe::load_and_swap<uint32_t>(kt + 0x14C);
+          const uint32_t clock = xe::load_and_swap<uint32_t>(kt + 0x58);
+          XELOGW("ax360e dump: thread {:08X} pcr={:08X} pcr.cur_thread={:08X} "
+                 "guest_object={:08X} kthread.tid={:X} kthread.clock58={:X}",
+                 thread->handle(), thread->pcr_ptr(), kthread_ptr,
+                 thread->guest_object(), tid, clock);
+        } else {
+          XELOGW("ax360e dump: thread {:08X} pcr={:08X} pcr.cur_thread={:08X} "
+                 "-> UNMAPPED",
+                 thread->handle(), thread->pcr_ptr(), kthread_ptr);
+        }
+      }
+    }
+  }
+}
+void ThawGuestThreads(cpu::backend::a64::A64Backend* a64_backend,
+                            kernel::KernelState* kernel_state,
+                            FrozenThreads& frozen) {
+  // Clear the park flag BEFORE resuming anything: a host-suspended
+  // thread resumed while the flag is still set would run to the next
+  // guest-to-host thunk, see the flag, self-park AGAIN - after this function
+  // already walked the parked list - and stay suspended forever (observed as
+  // an instant, timing-dependent game wedge after any pause: one stranded
+  // producer leaves every consumer waiting on clear events).
+  cpu::backend::a64::A64Backend::g_savestate_park_flag.store(
+      0, std::memory_order_release);
+  // Bump the generation AFTER clearing the flag: any thread still
+  // holding flag=1 of the old generation now fails the gen check and never
+  // suspends.
+  cpu::backend::a64::A64Backend::g_savestate_park_gen.fetch_add(
+      1, std::memory_order_acq_rel);
+  for (auto thread : frozen.host_suspended) {
+    thread->thread()->Resume(nullptr);
+  }
+  for (auto thread : frozen.parked) {
+    thread->thread()->Resume(nullptr);
+  }
+
+  // A thread that read the park flag (=1) just before the clear
+  // above may self-park right AFTER the two list walks - stranding itself.
+  // Sweep until no guest thread is left in the parked state; with the flag
+  // now clear, every woken thread leaves SavestateParkHost without
+  // re-parking, so the sweep converges.
+  for (int sweep = 0; sweep < 50; ++sweep) {
+    bool any_parked = false;
+    auto threads =
+        kernel_state->object_table()->GetObjectsByType<kernel::XThread>(
+            kernel::XObject::Type::Thread);
+    for (auto thread : threads) {
+      // Arm the one-shot grace for every guest thread at thaw.
+      thread->reset_thaw_grace();
+      if (!thread->is_guest_thread() || !thread->is_running() ||
+          !thread->thread_state() || !thread->thread()) {
+        continue;
+      }
+      auto* bc = a64_backend->BackendContextForGuestContext(
+          thread->thread_state()->context());
+      if (bc->savestate_parked.load(std::memory_order_acquire)) {
+        any_parked = true;
+        thread->thread()->Resume(nullptr);
+      }
+    }
+    if (!any_parked) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+  }
+
+  // Open the thaw grace window. ONE-SHOT per thread (see
+  // XThread::consume_thaw_grace): the first timed wait of each thread
+  // after the thaw returns TIMEOUT at once - one fast poll iteration for
+  // realignment. A continuous window let queue-worker threads burn their
+  // work queues at full speed and exit (audio producers terminated right
+  // after restore, leaving every game silent).
+  kernel::thaw_grace_deadline_host_ms.store(
+      static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now().time_since_epoch())
+              .count()) +
+          3000,
+      std::memory_order_release);
+}
+
+// Failure-path cleanup: threads that already parked themselves must
+// be woken again even when the freeze aborts, otherwise they stay suspended
+// forever and the game loses them (audio/vsync/main threads).
+void AbortPark(
+    const std::vector<xe::kernel::object_ref<xe::kernel::XThread>>& threads) {
+  cpu::backend::a64::A64Backend::g_savestate_park_flag.store(
+      0, std::memory_order_release);
+  cpu::backend::a64::A64Backend::g_savestate_park_gen.fetch_add(
+      1, std::memory_order_acq_rel);
+  for (auto thread : threads) {
+    if (!thread->is_guest_thread() || !thread->is_running()) {
+      continue;
+    }
+    if (thread->thread_state() &&
+        thread->thread_state()->context()) {
+      // A parked thread is self-suspended inside SavestateParkHost; resume it.
+      // Resuming a non-parked thread here would be wrong, so check the flag
+      // first (it is cleared by the park host only after waking up, so a
+      // still-parked thread reads 1).
+      auto* bc = static_cast<cpu::backend::a64::A64Backend*>(
+                     thread->emulator()->processor()->backend())
+                     ->BackendContextForGuestContext(
+                         thread->thread_state()->context());
+      if (bc->savestate_parked.load(std::memory_order_acquire)) {
+        thread->thread()->Resume(nullptr);
+      }
+    }
+  }
+}
+
+#endif  // XE_PLATFORM_AX360E
+
+#if XE_PLATFORM_WIN32
+// (Windows) x64 协作停靠式冻结编排(经 Backend 虚接口,镜像上方 A64 版):
+// 阶段 1 置停靠旗标并等待所有运行中的 guest 线程停靠(thunk/函数入口)
+// 或进入宿主代码(host_call_depth>0);阶段 2 拿全局锁后挂起宿主代码中的
+// 线程与相关宿主 worker。x64 的 SuspendThread 立即生效(无 A64 信号异步
+// 窗口),挂起后直接复查停靠状态即可。
+
+void ThawGuestThreadsGeneric(cpu::backend::Backend* backend,
+                                   kernel::KernelState* kernel_state,
+                                   FrozenThreads& frozen) {
+  // 先清旗标再唤醒:旗标仍置位时被唤醒的线程会跑到下一个 thunk 又自停靠,
+  // 错过本函数的唤醒列表后永远挂起(A64 实测的定时性整机卡死)。
+  backend->savestate_park_flag()->store(0, std::memory_order_release);
+  backend->savestate_park_gen()->fetch_add(1, std::memory_order_acq_rel);
+  for (auto thread : frozen.host_suspended) {
+    if (thread->thread()) {
+      thread->thread()->Resume(nullptr);
+    }
+  }
+  for (auto thread : frozen.parked) {
+    if (thread->thread()) {
+      thread->thread()->Resume(nullptr);
+    }
+  }
+  // 刚读到旗标=1 的线程可能在清零后、列表遍历后才到达停靠点:反复清扫,
+  // 直到没有 guest 线程处于停靠态(旗标已清,唤醒后不会再停靠,收敛)。
+  for (int sweep = 0; sweep < 50; ++sweep) {
+    bool any_parked = false;
+    auto threads =
+        kernel_state->object_table()->GetObjectsByType<kernel::XThread>(
+            kernel::XObject::Type::Thread);
+    for (auto thread : threads) {
+      if (!thread->is_guest_thread() || !thread->is_running() ||
+          !thread->thread_state() || !thread->thread()) {
+        continue;
+      }
+      auto st = backend->savestate_thread(thread->thread_state()->context());
+      if (st.parked && st.parked->load(std::memory_order_acquire)) {
+        any_parked = true;
+        thread->thread()->Resume(nullptr);
+      }
+    }
+    if (!any_parked) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+  }
+}
+
+void AbortParkGeneric(
+    cpu::backend::Backend* backend,
+    const std::vector<xe::kernel::object_ref<xe::kernel::XThread>>& threads) {
+  backend->savestate_park_flag()->store(0, std::memory_order_release);
+  backend->savestate_park_gen()->fetch_add(1, std::memory_order_acq_rel);
+  for (auto thread : threads) {
+    if (!thread->is_guest_thread() || !thread->is_running()) {
+      continue;
+    }
+    if (thread->thread_state() && thread->thread_state()->context() &&
+        thread->thread()) {
+      auto st = backend->savestate_thread(thread->thread_state()->context());
+      if (st.parked && st.parked->load(std::memory_order_acquire)) {
+        thread->thread()->Resume(nullptr);
+      }
+    }
+  }
+}
+
+bool FreezeGuestThreadsGeneric(cpu::backend::Backend* backend,
+                                     kernel::KernelState* kernel_state,
+                                     FrozenThreads& frozen,
+                                     global_unique_lock_type& out_lock) {
+  auto* park_flag = backend->savestate_park_flag();
+  auto* park_gen = backend->savestate_park_gen();
+  const auto now = [] { return std::chrono::steady_clock::now(); };
+
+  // 纯 guest 代码中被挂起的线程没有有效寄存器溢出(溢出只在 thunk 入口发
+  // 生),必须整轮重试:短暂放开让游戏跑一会儿,自旋等待得到满足后再停。
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    park_flag->store(1, std::memory_order_release);
+    park_gen->fetch_add(1, std::memory_order_acq_rel);
+
+    auto threads =
+        kernel_state->object_table()->GetObjectsByType<kernel::XThread>(
+            kernel::XObject::Type::Thread);
+    const auto park_deadline = now() + std::chrono::seconds(6);
+
+    // 阶段 1:等待每个运行中的 guest 线程停靠或进入宿主代码。
+    bool phase1_ok = false;
+    while (true) {
+      bool all_ok = true;
+      for (auto thread : threads) {
+        if (!thread->is_guest_thread() || !thread->is_running() ||
+            !thread->thread_state()) {
+          continue;
+        }
+        auto st = backend->savestate_thread(thread->thread_state()->context());
+        if (st.parked && st.parked->load(std::memory_order_acquire)) {
+          continue;
+        }
+        if (st.host_call_depth && *st.host_call_depth != 0) {
+          continue;
+        }
+        all_ok = false;
+        break;
+      }
+      if (all_ok) {
+        phase1_ok = true;
+        break;
+      }
+      if (now() > park_deadline) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!phase1_ok) {
+      for (auto thread : threads) {
+        if (!thread->is_guest_thread() || !thread->is_running() ||
+            !thread->thread_state()) {
+          continue;
+        }
+        auto st = backend->savestate_thread(thread->thread_state()->context());
+        XELOGW(
+            "(x64 freeze) unparked thread {:08X} '{}' parked={} depth={}",
+            thread->handle(), thread->name(),
+            st.parked && st.parked->load(std::memory_order_acquire),
+            st.host_call_depth ? *st.host_call_depth : -1);
+      }
+      AbortParkGeneric(backend, threads);
+      if (attempt + 1 < 6) {
+        XELOGW(
+            "(x64 freeze) park timeout on attempt {}, running the game and "
+            "retrying",
+            attempt);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        continue;
+      }
+      XELOGE("(x64 freeze) timed out waiting for guest threads to park");
+      return false;
+    }
+
+    // 阶段 2:拿全局锁(保证没人持有),挂起未自停靠的线程。
+    auto lock = global_critical_region::AcquireDeferred();
+    const auto lock_deadline = now() + std::chrono::seconds(30);
+    while (!lock.try_lock()) {
+      if (now() > lock_deadline) {
+        AbortParkGeneric(backend, threads);
+        XELOGE("(x64 freeze) timed out acquiring the global lock");
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bool unsafe_freeze = false;
+    for (auto thread : threads) {
+      if (!thread->is_running()) {
+        continue;
+      }
+      // 会执行 guest 代码的宿主 worker(Kernel Dispatch 等)也必须停:
+      // 否则它们会在冻结快照期间并发修改 guest 状态。
+      if (!thread->is_guest_thread()) {
+        if (thread->can_debugger_suspend() && thread->thread()) {
+          thread->thread()->Suspend(nullptr);
+          frozen.host_suspended.push_back(thread.get());
+        }
+        continue;
+      }
+      auto st = backend->savestate_thread(thread->thread_state()->context());
+      if (st.parked && st.parked->load(std::memory_order_acquire)) {
+        frozen.parked.push_back(thread.get());
+        continue;
+      }
+      thread->thread()->Suspend(nullptr);
+      // 挂起后复查:仅"停靠或宿主代码中"的冻结携带有效寄存器溢出。
+      st = backend->savestate_thread(thread->thread_state()->context());
+      if ((st.parked && st.parked->load(std::memory_order_acquire)) ||
+          (st.host_call_depth && *st.host_call_depth != 0)) {
+        frozen.host_suspended.push_back(thread.get());
+      } else {
+        XELOGW(
+            "(x64 freeze) thread {:08X} '{}' froze in pure guest code; "
+            "retrying freeze",
+            thread->handle(), thread->name());
+        frozen.host_suspended.push_back(thread.get());
+        unsafe_freeze = true;
+      }
+    }
+
+    // 冻结后校验:冻结期间新出现且未被记录的运行中线程 → 整轮重试。
+    {
+      auto verify = kernel_state->object_table()
+                        ->GetObjectsByType<kernel::XThread>(
+                            kernel::XObject::Type::Thread);
+      std::unordered_set<const kernel::XThread*> frozen_set;
+      for (auto t : frozen.parked) frozen_set.insert(t);
+      for (auto t : frozen.host_suspended) frozen_set.insert(t);
+      for (auto thread : verify) {
+        if (!thread->is_guest_thread() || !thread->is_running() ||
+            !thread->thread_state()) {
+          continue;
+        }
+        if (frozen_set.count(thread.get())) {
+          continue;
+        }
+        auto st = backend->savestate_thread(thread->thread_state()->context());
+        const bool parked =
+            st.parked && st.parked->load(std::memory_order_acquire);
+        if (!parked && (!st.host_call_depth || *st.host_call_depth == 0)) {
+          XELOGW("(x64 freeze) verify: uncaught running thread {:08X}; retry",
+                 thread->handle());
+          unsafe_freeze = true;
+          break;
+        }
+        if (!parked && thread->thread()) {
+          thread->thread()->Suspend(nullptr);
+          frozen.host_suspended.push_back(thread.get());
+        }
+      }
+    }
+
+    if (unsafe_freeze) {
+      lock.unlock();
+      ThawGuestThreadsGeneric(backend, kernel_state, frozen);
+      frozen = {};
+      if (attempt + 1 < 6) {
+        continue;
+      }
+      XELOGE("(x64 freeze) repeated unsafe freezes; giving up");
+      return false;
+    }
+
+    out_lock = std::move(lock);
+    return true;
+  }
+  return false;
+}
+
+#endif  // XE_PLATFORM_WIN32
+
+}  // namespace
+#endif  // XE_PLATFORM_AX360E || XE_PLATFORM_WIN32
+// ----------------------------------------------------------------------------
+
+// Explicit savestate lifecycle. Every state-changing operation
+// (menu pause/resume, save, load, boot-restore) walks a visible phase so
+// (a) concurrent requests are rejected as busy instead of silently queueing
+// on the mutex, and (b) the UI can show what the emulator is doing.
+//   Idle -> Pausing -> Frozen -> (Saving|Restoring|Resuming) -> Idle
+// (Windows 修复)SaveToFile/RestoreFromFile 的忙碌拒绝在所有平台共用,
+// 这组状态机必须放在 XE_PLATFORM_AX360E 之外,否则桌面端编译失败。
+namespace {
+enum class StatePhase {
+  kIdle = 0,
+  kPausing = 1,
+  kFrozen = 2,
+  kSaving = 3,
+  kRestoring = 4,
+  kResuming = 5,
+};
+std::atomic<int> g_state_phase{int(StatePhase::kIdle)};
+
+// Serializes every freeze/thaw orchestration (menu pause, menu
+// resume, savestate save, savestate restore). Without it two operations can
+// freeze concurrently and one thaw can resurrect threads the other is
+// terminating mid-restore (observed crash: SIGTRAP in a restored thread).
+// (Windows) 桌面协作冻结路径同样使用。
+std::mutex g_stateop_mtx;
+
+int StatePhaseNow() {
+  return g_state_phase.load(std::memory_order_acquire);
+}
+}  // namespace
+
+// Whether the XenDroid-style soft pause currently holds (audio and
+// CP workers parked, guest threads still running). Consumers that must stay
+// frozen across a pause - like the KTHREAD+0x58 per-thread tick, see
+// KernelState::UpdateKeTimestampBundle - read this instead of inferring from
+// subsystem state. Defined at xe scope (outside the anonymous namespace
+// above) so kernel_state.cc can link against it.
+// (Windows 修复)kernel_state.cc 跨平台引用此函数,定义必须放在
+// XE_PLATFORM_AX360E 之外;桌面端在存档/读档的冻结阶段同样返回 true。
+bool SoftPauseActive() {
+  // 2 == StatePhase::kFrozen (the enum is anonymous-namespace-local).
+  return StatePhaseNow() == 2;
+}
+
+#if XE_PLATFORM_AX360E
+// Android pause state. Raw SuspendThread-based pausing (upstream
+// Emulator::Pause) freezes guest threads at arbitrary points - possibly
+// mid-critical-region or mid-JIT-emission - which crashes some titles when
+// resumed. The menu pause therefore reuses the savestate freeze: every guest
+// thread is parked at a safe transition point, provably holding no locks.
+namespace {
+// A savestate op that finished while the Android surface was torn
+// down hands its frozen guest threads here instead of thawing into a dead
+// swapchain; the next Emulator::Resume() (or surface reattach) thaws them.
+FrozenThreads g_pause_frozen;
+bool g_pause_frozen_valid = false;
+}  // namespace
+
+int Emulator::SavestatePhase() { return StatePhaseNow(); }
+
+bool (*Emulator::surface_available)() = nullptr;
+
+bool Emulator::QuiesceForSurfaceDetach() {
+  // The pause machinery or a running save/restore already has the CP parked.
+  if (is_paused() || !graphics_system_ ||
+      StatePhaseNow() != int(StatePhase::kIdle)) {
+    return true;
+  }
+  std::unique_lock<std::mutex> lock(g_stateop_mtx, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return true;  // a state op is mid-flight; it owns the lifecycle
+  }
+  if (!graphics_system_->Pause()) {
+    XELOGW("surface detach: CP pause failed; releasing anyway");
+    return false;
+  }
+  graphics_system_->SuspendVblanks();
+  detach_parked_ = true;
+  XELOGI("surface detach: CP parked");
+  return true;
+}
+
+void Emulator::UnquiesceAfterSurfaceAttach() {
+  if (!detach_parked_) return;
+  detach_parked_ = false;
+  if (is_paused() || !graphics_system_ ||
+      StatePhaseNow() != int(StatePhase::kIdle)) {
+    // The pause machinery / a state op owns the lifecycle; its Resume()
+    // un-parks the CP.
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_stateop_mtx);
+  graphics_system_->ResumeVblanks();
+  graphics_system_->Resume();
+  XELOGI("surface attach: CP un-parked");
+}
+
 void Emulator::Pause() {
-  // (ax360e) Soft pause (XenDroid): park the audio and GPU progress
+  // Soft pause (XenDroid): park the audio and GPU progress
+  // sources only - guest threads settle on their own waits, nothing is
+  // suspended mid-execution. Resume is therefore instant (no freeze/thaw
+  // machinery, no park replay, no clock games). The savestate save/load
+  // ops run their own short-lived guest freeze; they do not go through
+  // here.
+  if (!graphics_system_ || !audio_system_) {
+    // Lifecycle pause during the boot splash; nothing to park yet.
+    return;
+  }
+  if (paused_) {
+    return;
+  }
+  // Fully serialized against resume/save/restore: a concurrent
+  // Resume (or a savestate freeze) interleaving with this pause wedges it.
+  std::lock_guard<std::mutex> stateop_lock(g_stateop_mtx);
+  paused_ = true;
+  g_state_phase.store(int(StatePhase::kPausing),
+                             std::memory_order_release);
+  // Audio first so an in-flight guest audio callback drains while the CP
+  // and vblank are still live. A worker stuck inside a guest callback
+  // aborts the pause (staying running beats a half-paused wedge).
+  if (!audio_system_->Pause()) {
+    g_state_phase.store(int(StatePhase::kIdle),
+                               std::memory_order_release);
+    XELOGE("ax360e pause: audio worker did not quiesce; aborting pause");
+    paused_ = false;
+    return;
+  }
+  if (!graphics_system_->Pause()) {
+    g_state_phase.store(int(StatePhase::kIdle),
+                               std::memory_order_release);
+    XELOGE("ax360e pause: CP worker did not quiesce; aborting pause");
+    graphics_system_->Resume();
+    audio_system_->Resume();
+    paused_ = false;
+    return;
+  }
+  g_state_phase.store(int(StatePhase::kFrozen),
+                             std::memory_order_release);
+  XELOGI("! EMULATOR PAUSED !");
+}
+
+void Emulator::Resume() {
+  if (!graphics_system_ || !audio_system_) {
+    return;
+  }
+  if (!paused_) {
+    return;
+  }
+  // Fully serialized against pause/save/restore.
+  std::lock_guard<std::mutex> stateop_lock(g_stateop_mtx);
+  paused_ = false;
+  g_state_phase.store(int(StatePhase::kResuming),
+                             std::memory_order_release);
+  XELOGI("! EMULATOR RESUMED !");
+
+  // Reverse of Pause(): CP first inside graphics (the first ISR after
+  // resume must see a live command processor), then audio. ResumeVblanks
+  // un-gates the vblank pipeline for the savestate ops too - their
+  // deferred-thaw handoff branch leaves vblanks suspended (and the normal
+  // soft pause never suspends them, so this is a no-op there).
+  graphics_system_->ResumeVblanks();
+  graphics_system_->Resume();
+  audio_system_->Resume();
+  // A savestate op that deferred its thaw (surface torn down
+  // mid-save/restore) parked its frozen guests in g_pause_frozen;
+  // resume is the point where the surface is guaranteed live again, so
+  // finish that thaw here (guest clock included).
+  if (g_pause_frozen_valid) {
+    ThawGuestThreads(
+        static_cast<cpu::backend::a64::A64Backend*>(processor_->backend()),
+        kernel_state_.get(), g_pause_frozen);
+    g_pause_frozen = {};
+    g_pause_frozen_valid = false;
+    Clock::ResumeGuestClock();
+    XELOGI("ax360e resume: thawed deferred savestate freeze");
+  }
+  g_state_phase.store(int(StatePhase::kIdle),
+                             std::memory_order_release);
+}
+#else
+void Emulator::Pause() {
+  // Soft pause (XenDroid): park the audio and GPU progress
   // sources only - guest threads settle on their own waits, nothing is
   // suspended mid-execution. Resume is therefore instant (no freeze/thaw
   // machinery, no park replay, no clock games).
@@ -1330,16 +2275,42 @@ void Emulator::Pause() {
     // Lifecycle pause during the boot splash; nothing to park yet.
     return;
   }
-  if (paused_.exchange(true)) {
-    return;
+  paused_ = true;
+
+  // Don't hold the lock on this (so any waits follow through)
+  XELOGI("savestate: pause: pausing graphics...");
+  graphics_system_->Pause();
+  XELOGI("savestate: pause: pausing audio...");
+  audio_system_->Pause();
+  XELOGI("savestate: pause: acquiring global lock...");
+  auto lock = global_critical_region::AcquireDirect();
+  XELOGI("savestate: pause: global lock acquired, suspending threads...");
+  auto threads =
+      kernel_state()->object_table()->GetObjectsByType<kernel::XThread>(
+          kernel::XObject::Type::Thread);
+  auto current_thread = kernel::XThread::IsInThread()
+                            ? kernel::XThread::GetCurrentThread()
+                            : nullptr;
+  for (auto thread : threads) {
+    // Don't pause ourself or host threads.
+    if (thread == current_thread || !thread->can_debugger_suspend()) {
+      continue;
+    }
+
+    if (thread->is_running()) {
+      XELOGI("savestate: pause: suspending thread {:08X}...", thread->handle());
+      thread->thread()->Suspend(nullptr);
+      XELOGI("savestate: pause: thread {:08X} suspended", thread->handle());
+      // (Windows 修复) 记录本次实际挂起的线程:Resume 只能放飞这些。
+      // 游戏自己保持宿主挂起的线程(created-suspended / SuspendThread,
+      // is_running()==false)不在其中,绝不能碰。
+      pause_suspended_handles_.push_back(
+          static_cast<uint32_t>(thread->handle()));
+    }
   }
 
-  // Audio first so an in-flight guest audio callback drains while the CP
-  // and vblank are still live.
-  audio_system_->Pause();
-  // CP first inside graphics, then the vblank gate (see GraphicsSystem).
-  graphics_system_->Pause();
-  XELOGI("! EMULATOR PAUSED !");
+  XELOGI("savestate: pause: all threads suspended");
+  XELOGD("! EMULATOR PAUSED !");
 }
 
 void Emulator::Resume() {
@@ -1354,55 +2325,1111 @@ void Emulator::Resume() {
   // Reverse of Pause().
   graphics_system_->Resume();
   audio_system_->Resume();
+
+  // (Windows 修复) 只放飞 Pause() 实际挂起的线程。旧实现遍历当前线程表,
+  // 对 !is_running() 的线程也强制恢复宿主挂起计数 —— 但那些线程
+  // (created-suspended 等)从未被 Pause 挂起,是游戏自己保持挂起的:
+  // 强行恢复等于让它们提前执行,读到未初始化的游戏状态(实测:存档后
+  // 新起的 worker 线程读 NULL 表项 AV,弹 ImGui 崩溃框,100% 复现)。
+  // 句柄可能已失效(如读档流程终止了旧线程),LookupObject 拿不到就跳过。
+  // 注意 LookupObject 内部要拿全局锁:存档重试解冻窗口里全局锁可能被
+  // 卡住(LOST PLANET 2 实测死锁),这里用 TryAcquire 批量查询 + 有界
+  // 重试,拿不到就告警放弃剩余句柄,把"永久挂死"变成"有告警的降级"。
+  {
+    for (int attempt = 0;
+         attempt < 50 && !pause_suspended_handles_.empty(); ++attempt) {
+      auto global_lock = global_critical_region::TryAcquire();
+      if (!global_lock.owns_lock()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        continue;
+      }
+      for (uint32_t handle_value : pause_suspended_handles_) {
+        auto thread =
+            kernel_state()->object_table()->LookupObject<kernel::XThread>(
+                static_cast<X_HANDLE>(handle_value), true /*already locked*/);
+        if (!thread || !thread->can_debugger_suspend() || !thread->thread()) {
+          continue;
+        }
+        // Drain the suspend count: breakpoint stepping (and its
+        // timeout path) can leave extra suspends on top of Emulator::Pause's;
+        // a single Resume would leave the thread frozen forever.
+        uint32_t suspend_count = 1;
+        while (suspend_count) {
+          thread->thread()->Resume(&suspend_count);
+        }
+      }
+      pause_suspended_handles_.clear();
+      break;
+    }
+    if (!pause_suspended_handles_.empty()) {
+      XELOGE(
+          "savestate: Resume: could not acquire the global lock to drain {} "
+          "suspended threads (held by a wedged owner); giving up to avoid a "
+          "hang",
+          pause_suspended_handles_.size());
+      pause_suspended_handles_.clear();
+    }
+  }
+}
+#endif
+// ----------------------------------------------------------------------------
+
+namespace {
+
+// Savestate compression. The serialized stream is written to a
+// scratch file first (it needs pwrite-able backpatches while being built),
+// then deflate-compressed into the final .sav:
+//   [8B magic "AXSSZL01"][8B little-endian uncompressed size][zlib stream]
+// zlib-ng (third_party/zlib-ng, zng_* API) is already part of the build.
+// Level 1: savestates are dominated by guest RAM, which compresses well even
+// at the fastest level, and quicksave latency matters more than the last few
+// percent of ratio.
+constexpr uint64_t kSavestateZlibMagic = 0x31304C5A53535841ull;  // "AXSSZL01"
+constexpr size_t kSavestateZlibChunk = 4 * 1024 * 1024;
+
+bool IsCompressedSavestate(const std::filesystem::path& path) {
+  std::FILE* f = std::fopen(path.string().c_str(), "rb");
+  if (!f) {
+    return false;
+  }
+  uint64_t magic = 0;
+  size_t n = std::fread(&magic, 1, sizeof(magic), f);
+  std::fclose(f);
+  return n == sizeof(magic) && magic == kSavestateZlibMagic;
 }
 
-bool Emulator::SaveToFile(const std::filesystem::path& path) {
-  Pause();
-
-  filesystem::CreateEmptyFile(path);
-  auto map = MappedMemory::Open(path, MappedMemory::Mode::kReadWrite, 0, 2_GiB);
-  if (!map) {
+bool CompressFile(const std::filesystem::path& src,
+                        const std::filesystem::path& dst, uint64_t src_size) {
+  std::FILE* in = std::fopen(src.string().c_str(), "rb");
+  if (!in) {
+    XELOGE("savestate compress: cannot open src {}", src.string());
+    return false;
+  }
+  std::FILE* out = std::fopen(dst.string().c_str(), "wb");
+  if (!out) {
+    XELOGE("savestate compress: cannot open dst {}", dst.string());
+    std::fclose(in);
+    return false;
+  }
+  std::error_code fec;
+  const uint64_t src_on_disk = std::filesystem::file_size(src, fec);
+  if (fec) {
+    XELOGE("savestate compress: cannot stat src: {}", fec.message());
+    std::fclose(in);
+    std::fclose(out);
+    return false;
+  }
+  if (src_on_disk < src_size) {
+    XELOGE("savestate compress: src is {} bytes on disk, expected {}",
+           src_on_disk, src_size);
+    std::fclose(in);
+    std::fclose(out);
     return false;
   }
 
-  // Save the emulator state to a file
-  ByteStream stream(map->data(), map->size());
-  stream.Write(kEmulatorSaveSignature);
-  stream.Write(title_id_.has_value());
-  if (title_id_.has_value()) {
-    stream.Write(title_id_.value());
+  const auto write_all = [&](const void* p, size_t len) {
+    return std::fwrite(p, 1, len, out) == len;
+  };
+
+  bool ok = false;
+  std::vector<uint8_t> in_buf(kSavestateZlibChunk);
+  std::vector<uint8_t> out_buf(kSavestateZlibChunk);
+  zng_stream zs{};
+  const int init_ret = zng_deflateInit(&zs, 1);
+  if (init_ret != Z_OK) {
+    XELOGE("savestate compress: deflateInit failed ({})", init_ret);
+    std::fclose(in);
+    std::fclose(out);
+    return false;
+  }
+  do {
+    const uint64_t hdr[2] = {kSavestateZlibMagic, src_size};
+    if (!write_all(hdr, sizeof(hdr))) {
+      break;
+    }
+    zs.next_out = out_buf.data();
+    zs.avail_out = static_cast<unsigned>(out_buf.size());
+    uint64_t remaining = src_size;
+    bool io_ok = true;
+    while (true) {
+      if (zs.avail_in == 0 && remaining > 0) {
+        const size_t want =
+            size_t(std::min<uint64_t>(remaining, in_buf.size()));
+        const size_t got = std::fread(in_buf.data(), 1, want, in);
+        if (got != want) {
+          XELOGE("savestate compress: short read {} of {} at {} bytes",
+                 got, want, src_size - remaining);
+          io_ok = false;
+          break;
+        }
+        remaining -= want;
+        zs.next_in = in_buf.data();
+        zs.avail_in = static_cast<unsigned>(want);
+      }
+      const int flush = remaining ? Z_NO_FLUSH : Z_FINISH;
+      const int ret = zng_deflate(&zs, flush);
+      if (zs.avail_out == 0 || ret == Z_STREAM_END) {
+        const size_t have = out_buf.size() - zs.avail_out;
+        if (have && !write_all(out_buf.data(), have)) {
+          XELOGE("savestate compress: short write at {} bytes",
+                 src_size - remaining);
+          io_ok = false;
+          break;
+        }
+        zs.next_out = out_buf.data();
+        zs.avail_out = static_cast<unsigned>(out_buf.size());
+      }
+      if (!io_ok || ret == Z_STREAM_END) {
+        break;
+      }
+      if (ret != Z_OK) {
+        XELOGE("savestate compress: deflate returned {}", ret);
+        io_ok = false;
+        break;
+      }
+    }
+    ok = io_ok && std::fflush(out) == 0;
+    if (ok) {
+      XELOGI("savestate compress: {} -> {} bytes", src_size,
+             zs.total_out + sizeof(uint64_t) * 2);
+    }
+  } while (false);
+  zng_deflateEnd(&zs);
+  std::fclose(in);
+  std::fclose(out);
+  if (!ok) {
+    std::error_code ec;
+    std::filesystem::remove(dst, ec);
+  }
+  return ok;
+}
+
+bool DecompressFile(const std::filesystem::path& src,
+                          const std::filesystem::path& dst) {
+  std::FILE* in = std::fopen(src.string().c_str(), "rb");
+  if (!in) {
+    return false;
+  }
+  std::FILE* out = std::fopen(dst.string().c_str(), "wb");
+  if (!out) {
+    std::fclose(in);
+    return false;
   }
 
-  // It's important we don't hold the global lock here! XThreads need to step
-  // forward (possibly through guarded regions) without worry!
-  processor_->Save(&stream);
-  graphics_system_->Save(&stream);
-  audio_system_->Save(&stream);
-  kernel_state_->Save(&stream);
-  memory_->Save(&stream);
-  map->Close(stream.offset());
+  bool ok = false;
+  uint64_t want_size = 0;
+  uint64_t hdr[2] = {0, 0};
+  if (std::fread(hdr, 1, sizeof(hdr), in) != sizeof(hdr) ||
+      hdr[0] != kSavestateZlibMagic) {
+    std::fclose(in);
+    std::fclose(out);
+    return false;
+  }
+  want_size = hdr[1];
 
+  std::vector<uint8_t> in_buf(kSavestateZlibChunk);
+  std::vector<uint8_t> out_buf(kSavestateZlibChunk);
+  zng_stream zs{};
+  if (zng_inflateInit(&zs) != Z_OK) {
+    std::fclose(in);
+    std::fclose(out);
+    return false;
+  }
+  do {
+    uint64_t written = 0;
+    bool io_ok = true;
+    zs.next_out = out_buf.data();
+    zs.avail_out = static_cast<unsigned>(out_buf.size());
+    while (true) {
+      if (zs.avail_in == 0 && !std::feof(in)) {
+        const size_t got = std::fread(in_buf.data(), 1, in_buf.size(), in);
+        if (!got && std::ferror(in)) {
+          io_ok = false;
+          break;
+        }
+        zs.next_in = in_buf.data();
+        zs.avail_in = static_cast<unsigned>(got);
+      }
+      const int ret = zng_inflate(&zs, Z_NO_FLUSH);
+      if (zs.avail_out == 0 || ret == Z_STREAM_END) {
+        const size_t have = out_buf.size() - zs.avail_out;
+        if (have && std::fwrite(out_buf.data(), 1, have, out) != have) {
+          io_ok = false;
+          break;
+        }
+        written += have;
+        zs.next_out = out_buf.data();
+        zs.avail_out = static_cast<unsigned>(out_buf.size());
+      }
+      if (!io_ok || ret == Z_STREAM_END) {
+        io_ok = io_ok && ret == Z_STREAM_END;
+        break;
+      }
+      if (ret != Z_OK) {
+        io_ok = false;
+        break;
+      }
+    }
+    ok = io_ok && written == want_size && std::fflush(out) == 0;
+  } while (false);
+  zng_inflateEnd(&zs);
+  std::fclose(in);
+  std::fclose(out);
+  if (!ok) {
+    std::error_code ec;
+    std::filesystem::remove(dst, ec);
+  }
+  return ok;
+}
+
+// Deletes a path on scope exit if armed. Used to clean up the
+// decompressed restore scratch file (deletion of a still-mapped file fails
+// on Windows and is ignored; the next restore overwrites it in place).
+struct ScopedDelete {
+  std::filesystem::path path;
+  bool armed = false;
+  ~ScopedDelete() {
+    if (armed) {
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
+    }
+  }
+};
+
+}  // namespace
+
+const char* SavestateResultName(SavestateResult result) {
+  switch (result) {
+    case SavestateResult::kSuccess:
+      return "kSuccess";
+    case SavestateResult::kBusy:
+      return "kBusy";
+    case SavestateResult::kDialogOpen:
+      return "kDialogOpen";
+    case SavestateResult::kQuiesceFailed:
+      return "kQuiesceFailed";
+    case SavestateResult::kFreezeFailed:
+      return "kFreezeFailed";
+    case SavestateResult::kFileError:
+      return "kFileError";
+    case SavestateResult::kBadFormat:
+      return "kBadFormat";
+    case SavestateResult::kSerializeFailed:
+      return "kSerializeFailed";
+    case SavestateResult::kRestoreFailed:
+      return "kRestoreFailed";
+  }
+  return "kUnknown";
+}
+
+SavestateResult Emulator::SaveToFile(const std::filesystem::path& path) {
+  // ORCHESTRATED save: pause the subsystem workers, freeze the
+  // guests, run the pure SaveState core, thaw. The pause/freeze half is
+  // deliberately kept OUT of SaveState itself (see the header contract).
+  //
+  // Busy-reject: another state operation (pause transition, save, load)
+  // already holds the serialized lifecycle - report busy instead of queueing
+  // invisibly behind the mutex.
+  if (StatePhaseNow() != int(StatePhase::kIdle) &&
+      StatePhaseNow() != int(StatePhase::kFrozen)) {
+    XELOGE("savestate: save rejected - state operation in progress (phase {})",
+           StatePhaseNow());
+    return SavestateResult::kBusy;
+  }
+  // Xam UIs (achievements / signin / messages / ...) are ImGui
+  // dialogs; while one is open, guest threads sit parked inside the
+  // dialog-pumping exports and the drawer reads kernel state from the UI
+  // thread every frame. Refuse to save then instead of fighting it.
+  if (imgui_drawer() && imgui_drawer()->IsAnyDialogOpen()) {
+    XELOGE("savestate: refusing to save while an ImGui/Xam dialog is open: {}",
+           imgui_drawer()->DebugDialogTypeNames());
+    return SavestateResult::kDialogOpen;
+  }
+  g_state_phase.store(int(StatePhase::kSaving),
+                             std::memory_order_release);
+  struct PhaseReset {
+    ~PhaseReset() {
+      g_state_phase.store(int(StatePhase::kIdle),
+                                 std::memory_order_release);
+    }
+  } phase_reset;
+
+#if XE_PLATFORM_AX360E
+  // Android cooperative freeze, see above. Hold the state-op mutex
+  // across the whole freeze/serialize/thaw so a menu pause/resume cannot
+  // interleave with it.
+  std::lock_guard<std::mutex> stateop_lock(g_stateop_mtx);
+  auto* a64_backend =
+      static_cast<cpu::backend::a64::A64Backend*>(processor_->backend());
+
+  // Pause the subsystems BEFORE freezing guest threads (desktop order) so the
+  // audio worker can finish any in-flight guest callback and release its
+  // per-client mutex instead of blocking on the global lock the freeze takes.
+  // Retrying subsystem pause (audio first) - see
+  // PauseSubsystemsForSavestate.
+  XELOGI("savestate: pausing audio/graphics...");
+  if (!PauseSubsystemsForSavestate(this)) {
+    XELOGE("savestate: subsystem workers did not quiesce; aborting save");
+    return SavestateResult::kQuiesceFailed;
+  }
+  graphics_system_->SuspendVblanks();
+  graphics_system_->WaitForVblankDispatchDrained(std::chrono::milliseconds(
+      2000));
+  XELOGI("savestate: paused, freezing guest threads...");
+
+  // Undo the pause preamble (vblank suspension + subsystem pauses)
+  // on every early exit, or the frame limiter stays gated forever and the
+  // screen freezes solid.
+  struct PreambleGuard {
+    std::function<void()> undo;
+    bool armed = true;
+    ~PreambleGuard() {
+      if (armed && undo) {
+        undo();
+      }
+    }
+  } preamble_guard{[this]() {
+    graphics_system_->ResumeVblanks();
+    graphics_system_->Resume();
+    audio_system_->Resume();
+  }};
+
+  FrozenThreads frozen;
+  global_unique_lock_type global_lock;
+  if (!FreezeGuestThreads(a64_backend, kernel_state_.get(), frozen,
+                                global_lock)) {
+    return SavestateResult::kFreezeFailed;  // preamble_guard undoes the pause
+  }
+
+  // Pause the guest clock for the freeze window: the 1ms host
+  // timestamp timer keeps querying (and thus advancing) the guest clock even
+  // while every guest thread is parked, so without this the multi-second
+  // serialize would burn down deadlines frozen guests computed before the
+  // freeze (observed as an instant "GPU is hung" D3D dump right after
+  // restore). The no-surface handoff below re-pauses for its own path.
+  Clock::PauseGuestClock();
+  struct GuestClockGuard {
+    bool armed = true;
+    ~GuestClockGuard() {
+      if (armed) {
+        Clock::ResumeGuestClock();
+      }
+    }
+  } guest_clock_guard;
+
+  // Pure core: serialize + compress while frozen (the compression
+  // of a ~400MB savestate costs a few seconds of extra freeze; the guests
+  // cannot observe it - their clock and threads are stopped).
+  const SavestateResult core_result = SaveState(path);
+  if (core_result != SavestateResult::kSuccess) {
+    ThawGuestThreads(a64_backend, kernel_state_.get(), frozen);
+    return core_result;  // preamble_guard undoes the pause preamble
+  }
+  guest_clock_guard.armed = false;  // explicit resume below
+
+  preamble_guard.armed = false;  // the explicit undo below covers it
+  if (SurfaceAvailable()) {
+    XELOGI("savestate: thaw begin (vblanks)");
+    graphics_system_->ResumeVblanks();
+    XELOGI("savestate: thaw graphics");
+    graphics_system_->Resume();
+    XELOGI("savestate: thaw audio");
+    audio_system_->Resume();
+    XELOGI("savestate: thaw guests");
+    Clock::ResumeGuestClock();
+    ThawGuestThreads(a64_backend, kernel_state_.get(), frozen);
+    XELOGI("savestate: thaw done");
+    // Post-save control dump, 5s in: the same autopsy the restore
+    // path takes - diffing the two shows what the restore broke.
+    {
+      auto* dump_backend = a64_backend;
+      auto* dump_kernel = kernel_state_.get();
+      std::thread([dump_backend, dump_kernel]() {
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        XELOGI("ax360e dump: post-save thread autopsy begin");
+        DumpGuestThreadPCs(dump_backend, dump_kernel);
+        XELOGI("ax360e dump: post-save thread autopsy end");
+      }).detach();
+    }
+  } else {
+    // The surface was torn down mid-save (app backgrounded):
+    // resuming the CP worker into a released swapchain wedges it for good.
+    // Hand the frozen state to the pause machinery instead - it stays a
+    // consistent fully-paused state, and the next Resume() (which only
+    // happens after surfaceCreated reinstalled a window) thaws it whole.
+    XELOGW("savestate: surface gone during save; handing off to pause");
+    g_pause_frozen = std::move(frozen);
+    g_pause_frozen_valid = true;
+    paused_ = true;
+    Clock::PauseGuestClock();
+  }
+  return SavestateResult::kSuccess;
+#else
+  // (Windows) 后端支持协作停靠(x64)时走与 Android 同构的冻结路径;仅当
+  // 后端不支持时回退到旧的挂起+步进路径。
+  if (processor_->backend()->supports_savestate_park()) {
+    std::lock_guard<std::mutex> stateop_lock(g_stateop_mtx);
+    auto* backend = processor_->backend();
+
+    XELOGI("savestate: pausing audio/graphics...");
+    if (!PauseSubsystemsForSavestate(this)) {
+      XELOGE("savestate: subsystem workers did not quiesce; aborting save");
+      return SavestateResult::kQuiesceFailed;
+    }
+    graphics_system_->SuspendVblanks();
+    graphics_system_->WaitForVblankDispatchDrained(
+        std::chrono::milliseconds(2000));
+    XELOGI("savestate: paused, freezing guest threads (cooperative)...");
+
+    struct PreambleGuard {
+      std::function<void()> undo;
+      bool armed = true;
+      ~PreambleGuard() {
+        if (armed && undo) {
+          undo();
+        }
+      }
+    } preamble_guard{[this]() {
+      graphics_system_->ResumeVblanks();
+      graphics_system_->Resume();
+      audio_system_->Resume();
+    }};
+
+    FrozenThreads frozen;
+    global_unique_lock_type global_lock;
+    if (!FreezeGuestThreadsGeneric(backend, kernel_state_.get(), frozen,
+                                         global_lock)) {
+      return SavestateResult::kFreezeFailed;  // preamble_guard undoes the pause
+    }
+
+    // 冻结窗口停走 guest 时钟(与 Android 一致:序列化+压缩耗时数秒,时钟
+    // 继续走会烧掉游戏冻结前算好的 deadline)。
+    Clock::PauseGuestClock();
+    struct GuestClockGuard {
+      bool armed = true;
+      ~GuestClockGuard() {
+        if (armed) {
+          Clock::ResumeGuestClock();
+        }
+      }
+    } guest_clock_guard;
+
+    const SavestateResult core_result = SaveState(path);
+    if (core_result != SavestateResult::kSuccess) {
+      ThawGuestThreadsGeneric(backend, kernel_state_.get(), frozen);
+      return core_result;  // preamble_guard undoes the pause preamble
+    }
+    guest_clock_guard.armed = false;
+    preamble_guard.armed = false;
+
+    XELOGI("savestate: thaw begin");
+    graphics_system_->ResumeVblanks();
+    graphics_system_->Resume();
+    audio_system_->Resume();
+    Clock::ResumeGuestClock();
+    ThawGuestThreadsGeneric(backend, kernel_state_.get(), frozen);
+    XELOGI("savestate: thaw done");
+    return SavestateResult::kSuccess;
+  }
+
+  // Desktop fallback: suspend pause, then the pure core. A guest
+  // thread blocked on another frozen thread cannot be stepped to a safe
+  // point; when that happens (SaveState fails) thaw briefly so the blocker
+  // can progress, re-freeze and restart the serialization from scratch - the
+  // same retry idea as the Android park loop in FreezeGuestThreads.
+  XELOGI("savestate: SaveToFile pausing...");
+  Pause();
+  XELOGI("savestate: paused");
+  // (Windows 修复) 与 Android 分支一致:冻结期间停走 guest 时钟。
+  Clock::PauseGuestClock();
+  SavestateResult saved = SaveState(path);
+  for (int attempt = 1;
+       saved != SavestateResult::kSuccess && attempt < 5; ++attempt) {
+    XELOGW("savestate: thawing the game for a save retry (attempt {})",
+           attempt + 1);
+    // 重试的解冻窗口里游戏要跑,时钟必须跟着走。
+    Clock::ResumeGuestClock();
+    Resume();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    XELOGI("savestate: re-freezing");
+    Pause();
+    Clock::PauseGuestClock();
+    saved = SaveState(path);
+  }
+  Clock::ResumeGuestClock();
+  XELOGI("savestate: resuming");
   Resume();
-  return true;
+  XELOGI("savestate: resumed");
+  return saved;
+#endif
 }
 
-bool Emulator::RestoreFromFile(const std::filesystem::path& path) {
-  // Restore the emulator state from a file
-  auto map = MappedMemory::Open(path, MappedMemory::Mode::kReadWrite);
+SavestateResult Emulator::SaveState(const std::filesystem::path& path) {
+  // PURE serialization core - performs NO pausing or resuming. The
+  // caller has frozen every guest thread and quiesced the subsystem workers
+  // (see the contract in emulator.h); it thaws/unpauses after this returns.
+  //
+  // Serializes into an uncompressed scratch file first, then
+  // deflate-compresses it into `path` (the scratch must stay pwrite-able for
+  // count backpatches while being built). If compression fails, the
+  // uncompressed scratch is promoted to the save file (the restore path
+  // auto-detects the format).
+  std::filesystem::path scratch = path;
+  scratch += ".tmp";
+  uint64_t uncompressed_size = 0;
+
+#if XE_PLATFORM_AX360E
+  // Write through a buffered sequential file stream. The desktop
+  // mmap path reserves a 2GiB window and pages it in on demand, which is
+  // pathologically slow on nearly-full flash filesystems (every guest page
+  // takes a block-allocation page fault; ~0.8MB/s observed on a 96%-full
+  // f2fs partition vs ~1GB/s sequential write on the same storage).
+  XELOGI("savestate: creating file");
+  auto stream = ByteStream::OpenFileWriter(scratch);
+  if (!stream) {
+    XELOGE("savestate: file open for write failed");
+    return SavestateResult::kFileError;
+  }
+#define AX360E_SAVE_STREAM stream.get()
+#else
+  XELOGI("savestate: creating file");
+  filesystem::CreateEmptyFile(scratch);
+  auto map = MappedMemory::Open(scratch, MappedMemory::Mode::kReadWrite, 0,
+                                2_GiB);
   if (!map) {
-    return false;
+    XELOGE("savestate: mmap failed");
+    return SavestateResult::kFileError;
+  }
+  ByteStream mmap_stream(map->data(), map->size());
+  ByteStream* stream_ptr = &mmap_stream;
+#define AX360E_SAVE_STREAM stream_ptr
+#endif
+
+  // Save the emulator state to the stream.
+  AX360E_SAVE_STREAM->Write(kEmulatorSaveSignature);
+  // Format version: bump whenever a change makes old saves
+  // semantically stale (they restore into a wedged game instead of failing
+  // cleanly). v2: KTHREAD+0.58 now ticks as a live per-thread clock. v3:
+  // the guest clock (tick count + interrupt time) is part of the save and
+  // rewound on restore; saves without it restore into burned deadlines.
+  constexpr uint32_t kSavestateFormatVersion = 3;
+  AX360E_SAVE_STREAM->Write(kSavestateFormatVersion);
+  AX360E_SAVE_STREAM->Write(title_id_.has_value());
+  if (title_id_.has_value()) {
+    AX360E_SAVE_STREAM->Write(title_id_.value());
+  }
+  // Guest clock: rewind on restore or every time-based wait the
+  // game froze with (D3D fence watchdogs, animation deadlines) sees the
+  // whole save->load play session as elapsed time and expires instantly.
+  {
+    uint64_t guest_clock_ticks = 0;
+    uint64_t guest_interrupt_time = 0;
+    const bool clock_saved =
+        Clock::SaveGuestClockTicks(&guest_clock_ticks, &guest_interrupt_time);
+    AX360E_SAVE_STREAM->Write(clock_saved);
+    if (clock_saved) {
+      AX360E_SAVE_STREAM->Write(guest_clock_ticks);
+      AX360E_SAVE_STREAM->Write(guest_interrupt_time);
+    }
   }
 
-  restoring_ = true;
+  XELOGI("savestate: saving processor");
+  processor_->Save(AX360E_SAVE_STREAM);
+  XELOGI("savestate: saved processor, saving graphics");
+  graphics_system_->Save(AX360E_SAVE_STREAM);
+  XELOGI("savestate: saved graphics, saving audio");
+  audio_system_->Save(AX360E_SAVE_STREAM);
+  XELOGI("savestate: saved audio, saving kernel");
+  const bool kernel_saved = kernel_state_->Save(AX360E_SAVE_STREAM);
+#if XE_PLATFORM_AX360E
+  // Android: FreezeGuestThreads already retried the freeze
+  // until every guest thread sat at a safe park point, so the kernel save
+  // cannot fail on an unsteppable thread - but if it ever does, still emit a
+  // complete stream rather than a truncated one.
+  if (!kernel_saved) {
+    XELOGE("savestate: kernel save failed");
+  }
+#else
+  if (!kernel_saved) {
+    XELOGW("savestate: kernel save failed (a thread was unsteppable)");
+    std::error_code ec;
+    std::filesystem::remove(scratch, ec);
+    return SavestateResult::kFreezeFailed;  // unsteppable thread; the
+                                            // orchestrated caller retries
+                                            // after a thaw
+  }
+#endif
+  XELOGI("savestate: saved kernel, saving memory");
+  memory_->Save(AX360E_SAVE_STREAM);
+  XELOGI("savestate: saved memory, closing");
 
-  // Terminate any loaded titles.
+#if XE_PLATFORM_AX360E
+  uncompressed_size = stream->FinishFile();
+  XELOGI("savestate: file finalized at {} bytes", uncompressed_size);
+#undef AX360E_SAVE_STREAM
+#else
+  uncompressed_size = uint64_t(stream_ptr->offset());
+  map->Close(stream_ptr->offset());
+#undef AX360E_SAVE_STREAM
+#endif
+
+  // Compress the scratch into the final savestate. Runs while the
+  // caller still holds the freeze - the few seconds of deflate are invisible
+  // to the guests (stopped clock, stopped threads). If compression fails,
+  // keep the uncompressed scratch as the save file.
+  if (CompressFile(scratch, path, uncompressed_size)) {
+    // (Windows 修复) 删除临时文件加重试:压缩完瞬间文件可能仍被句柄/
+    // 杀软短暂占用,一次 remove 失败会留下数百 MB 的 .tmp(实测 slot0 残留
+    // 416MB)。
+    std::error_code ec;
+    for (int retry = 0; retry < 5; ++retry) {
+      std::filesystem::remove(scratch, ec);
+      if (!ec) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (ec) {
+      XELOGW("savestate: could not remove the scratch {}: {}",
+             scratch.string(), ec.message());
+    }
+    const auto compressed_size =
+        std::filesystem::file_size(path, ec) / (1024 * 1024);
+    XELOGI("savestate: compressed {} MiB -> {} MiB, SaveState done",
+           uncompressed_size / (1024 * 1024),
+           ec ? uintmax_t(-1) : uintmax_t(compressed_size));
+  } else {
+    XELOGW("savestate: compression failed; keeping uncompressed savestate");
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::rename(scratch, path, ec);
+    if (ec) {
+      XELOGE("savestate: could not promote scratch to the save file: {}",
+             ec.message());
+      return SavestateResult::kFileError;
+    }
+  }
+  return SavestateResult::kSuccess;
+}
+
+SavestateResult Emulator::RestoreFromFile(const std::filesystem::path& path) {
+  // ORCHESTRATED restore: pause the subsystem workers, freeze the
+  // guests, run the pure LoadState core, then resume the subsystems (or hand
+  // the frozen state off if the surface died mid-restore). The pause/freeze
+  // half is deliberately kept OUT of LoadState itself.
+  //
+  // Busy-reject (see SaveToFile).
+  if (StatePhaseNow() != int(StatePhase::kIdle) &&
+      StatePhaseNow() != int(StatePhase::kFrozen)) {
+    XELOGE("savestate: restore rejected - state operation in progress "
+           "(phase {})",
+           StatePhaseNow());
+    return SavestateResult::kBusy;
+  }
+  g_state_phase.store(int(StatePhase::kRestoring),
+                             std::memory_order_release);
+  struct PhaseReset {
+    ~PhaseReset() {
+      g_state_phase.store(int(StatePhase::kIdle),
+                                 std::memory_order_release);
+    }
+  } phase_reset;
+  // Unlike saving, restoring while an ImGui/Xam dialog is open is
+  // fine - the dialog belongs to the pre-restore title state, which is about
+  // to be terminated wholesale. Close the dialogs so the restored title
+  // starts clean (this also makes boot-from-savestate work when the game
+  // sits at a sign-in screen).
+  if (imgui_drawer() && imgui_drawer()->IsAnyDialogOpen()) {
+    XELOGI("savestate: closing open ImGui/Xam dialog(s) before restore");
+    imgui_drawer()->ClearDialogs();
+  }
+
+#if XE_PLATFORM_AX360E
+  // Serialize against menu pause/resume and saves (see SaveToFile).
+  std::lock_guard<std::mutex> stateop_lock(g_stateop_mtx);
+  // Pause the subsystems BEFORE freezing guest threads, matching the
+  // desktop order. The audio worker executes guest callbacks while holding a
+  // per-client mutex; if guest threads are frozen first, that callback can
+  // block (needing the global lock held by the freeze, or a frozen guest
+  // thread) while still holding the client mutex, deadlocking audio
+  // Restore's UnregisterClient. Pausing while guest threads still run lets
+  // the worker finish its callback and park cleanly.
+  auto* a64_backend =
+      static_cast<cpu::backend::a64::A64Backend*>(processor_->backend());
+
+  // Retrying subsystem pause - see PauseSubsystemsForSavestate.
+  XELOGI("savestate: restore pausing audio/graphics...");
+  if (!PauseSubsystemsForSavestate(this)) {
+    XELOGE("savestate: subsystem workers did not quiesce; aborting restore");
+    return SavestateResult::kQuiesceFailed;
+  }
+  graphics_system_->SuspendVblanks();
+  graphics_system_->WaitForVblankDispatchDrained(std::chrono::milliseconds(
+      2000));
+
+  // Undo the pause preamble (vblank suspension + subsystem pauses)
+  // on every early exit, or the frame limiter stays gated forever and the
+  // screen freezes solid.
+  struct PreambleGuard {
+    std::function<void()> undo;
+    bool armed = true;
+    ~PreambleGuard() {
+      if (armed && undo) {
+        undo();
+      }
+    }
+  } preamble_guard{[this]() {
+    graphics_system_->ResumeVblanks();
+    graphics_system_->Resume();
+    audio_system_->Resume();
+  }};
+
+  FrozenThreads frozen;
+  global_unique_lock_type global_lock;
+  XELOGI("savestate: restore freezing guest threads...");
+  if (!FreezeGuestThreads(a64_backend, kernel_state_.get(), frozen,
+                                global_lock)) {
+    XELOGE("savestate: restore freeze FAILED");
+    return SavestateResult::kFreezeFailed;  // preamble_guard undoes the
+                                            // pause preamble
+  }
+  XELOGI("savestate: restore frozen (parked={}, host_suspended={})",
+         frozen.parked.size(), frozen.host_suspended.size());
+
+  // Pause the guest clock for the freeze window (see SaveToFile):
+  // the 1ms timestamp timer keeps advancing the guest clock while the guests
+  // are parked, and the multi-second restore would burn down deadlines the
+  // frozen threads computed before the freeze - they resume "already timed
+  // out" (observed: instant D3D "GPU is hung" right after restore).
+  Clock::PauseGuestClock();
+  struct RestoreGuestClockGuard {
+    bool armed = true;
+    ~RestoreGuestClockGuard() {
+      if (armed) {
+        Clock::ResumeGuestClock();
+      }
+    }
+  } restore_guest_clock_guard;
+
+  // Pure core: validate + terminate + restore. Runs under this
+  // thread's freeze (the global lock nests recursively inside it).
+  // Re-arm the wait diagnostics so the post-restore thread waits
+  // (poll targets/timeouts) are visible in the log.
+  kernel::ResetWaitDiag();
+  const SavestateResult core_result = LoadState(path);
+  if (core_result != SavestateResult::kSuccess) {
+    // Roll the freeze BACK: LoadState validates the header and the mmap
+    // BEFORE terminating anything, so most failures (missing/corrupt/old-
+    // format slot) leave the title fully intact. Leaving the guests frozen
+    // (the old behavior) wedges every later state op - the menu pause then
+    // aborts mid-flight and the phase sticks at kPausing, rejecting all
+    // saves/loads forever (observed in the ss_loop soak). If the title WAS
+    // terminated mid-restore, thawing is still the best-effort recovery.
+    XELOGW("savestate: restore failed ({}); rolling the freeze back",
+           SavestateResultName(core_result));
+    restore_guest_clock_guard.armed = false;
+    Clock::ResumeGuestClock();
+    ThawGuestThreads(a64_backend, kernel_state_.get(), frozen);
+    return core_result;  // preamble_guard resumes the subsystem workers
+  }
+  restore_guest_clock_guard.armed = false;  // explicit handling below
+
+  // Release the freeze's global lock level so the freshly resumed restored
+  // threads (LoadState woke them) can actually run.
+  global_lock.unlock();
+  preamble_guard.armed = false;  // the explicit undo below covers it
+  if (SurfaceAvailable()) {
+    graphics_system_->ResumeVblanks();
+    graphics_system_->Resume();
+    audio_system_->Resume();
+    // The restored guests resume on a rewound clock base; only now that the
+    // guests actually run does the clock tick again.
+    Clock::ResumeGuestClock();
+  } else {
+    // Surface torn down mid-restore (app backgrounded): the freshly
+    // restored threads must not run headless into a parked CP whose
+    // swapchain is gone. Re-freeze them (from-running is the supported
+    // direction) and hand the frozen state to the pause machinery; the next
+    // Resume() - only after surfaceCreated - thaws it whole.
+    XELOGW("savestate: surface gone during restore; freezing restored state");
+    FrozenThreads refrozen;
+    global_unique_lock_type refreeze_lock;
+    if (FreezeGuestThreads(a64_backend, kernel_state_.get(), refrozen,
+                                 refreeze_lock)) {
+      g_pause_frozen = std::move(refrozen);
+      g_pause_frozen_valid = true;
+      paused_ = true;
+      Clock::PauseGuestClock();
+    } else {
+      // Could not re-freeze: resuming anyway (a running game beats a
+      // permanently frozen one) - this is the pre-fix behavior.
+      XELOGE("savestate: restore re-freeze failed; resuming anyway");
+      graphics_system_->ResumeVblanks();
+      graphics_system_->Resume();
+      audio_system_->Resume();
+      Clock::ResumeGuestClock();
+    }
+  }
+
+  XELOGI("savestate: restore resumed, RestoreFromFile done");
+  // Post-restore thread autopsy, 5s in: dump every guest thread's
+  // parked/waiting state and PC - catches replay-convergence failures
+  // (spinning pollers, wedged waiters) in the field log.
+  {
+    auto* dump_backend = a64_backend;
+    auto* dump_kernel = kernel_state_.get();
+    std::thread([dump_backend, dump_kernel]() {
+      // Multi-delay bisection: catch WHICH thread diverges first
+      // (exits / leaves its wait) after the replay.
+      int elapsed_ms = 0;
+      // The longer samples catch user-action hang reproduction
+      // (e.g. DW START-after-load): the dump runs while the game is stuck.
+      for (int delay_ms : {500, 1000, 1500, 2000, 5000, 15000, 100000}) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        elapsed_ms += delay_ms;
+        XELOGI("ax360e dump: post-restore autopsy t+{}ms begin", elapsed_ms);
+        DumpGuestThreadPCs(dump_backend, dump_kernel);
+        XELOGI("ax360e dump: post-restore autopsy t+{}ms end", elapsed_ms);
+      }
+    }).detach();
+  }
+  restore_fence_.Signal();
+  return SavestateResult::kSuccess;
+#else
+  // (Windows) 协作停靠路径:与 Android 同构(冻结旧标题 -> TerminateTitle +
+  // 重载 -> 唤醒恢复线程 -> 解冻)。
+  if (processor_->backend()->supports_savestate_park()) {
+    std::lock_guard<std::mutex> stateop_lock(g_stateop_mtx);
+    auto* backend = processor_->backend();
+
+    XELOGI("savestate: restore pausing subsystems...");
+    if (!PauseSubsystemsForSavestate(this)) {
+      XELOGE("savestate: subsystem workers did not quiesce; aborting restore");
+      return SavestateResult::kQuiesceFailed;
+    }
+    graphics_system_->SuspendVblanks();
+    graphics_system_->WaitForVblankDispatchDrained(
+        std::chrono::milliseconds(2000));
+
+    struct PreambleGuard {
+      std::function<void()> undo;
+      bool armed = true;
+      ~PreambleGuard() {
+        if (armed && undo) {
+          undo();
+        }
+      }
+    } preamble_guard{[this]() {
+      graphics_system_->ResumeVblanks();
+      graphics_system_->Resume();
+      audio_system_->Resume();
+    }};
+
+    FrozenThreads frozen;
+    global_unique_lock_type global_lock;
+    if (!FreezeGuestThreadsGeneric(backend, kernel_state_.get(), frozen,
+                                         global_lock)) {
+      return SavestateResult::kFreezeFailed;
+    }
+
+    // 冻结窗口停走 guest 时钟(解压+重载耗时数秒)。
+    Clock::PauseGuestClock();
+    struct RestoreGuestClockGuard {
+      bool armed = true;
+      ~RestoreGuestClockGuard() {
+        if (armed) {
+          Clock::ResumeGuestClock();
+        }
+      }
+    } restore_guest_clock_guard;
+
+    const SavestateResult core_result = LoadState(path);
+    if (core_result != SavestateResult::kSuccess) {
+      // 回滚冻结:LoadState 在校验/终止失败时保持标题完整;已终止则尽力
+      // 恢复。留驻冻结会让后续状态操作永远失败。
+      XELOGW("savestate: restore failed ({}); rolling the freeze back",
+             SavestateResultName(core_result));
+      restore_guest_clock_guard.armed = false;
+      Clock::ResumeGuestClock();
+      ThawGuestThreadsGeneric(backend, kernel_state_.get(), frozen);
+      return core_result;  // preamble_guard resumes the subsystem workers
+    }
+    restore_guest_clock_guard.armed = false;
+
+    // 释放冻结的全局锁层级,恢复出的线程(LoadState 唤醒)才能真正跑。
+    global_lock.unlock();
+    preamble_guard.armed = false;
+
+    // (Windows 修复) LoadState 已 TerminateTitle 销毁全部旧线程,frozen 里
+    // 的 XThread* 全部悬空 —— 绝不能再遍历 thaw(实测 D7931DE1 等读档后
+    // use-after-free 崩)。旧线程已被 TerminateThread 杀死,无需唤醒;这里
+    // 只清停靠旗标+翻代数,确保接下来唤醒的恢复线程不会在 thunk 处自停靠。
+    backend->savestate_park_flag()->store(0, std::memory_order_release);
+    backend->savestate_park_gen()->fetch_add(1, std::memory_order_acq_rel);
+    frozen.parked.clear();
+    frozen.host_suspended.clear();
+
+    // 清空暂停记账并唤醒恢复出的线程。
+    pause_suspended_handles_.clear();
+    {
+      auto restored =
+          kernel_state()->object_table()->GetObjectsByType<kernel::XThread>();
+      for (auto thread : restored) {
+        if (thread->thread()) {
+          thread->thread()->Resume(nullptr);
+        }
+      }
+    }
+    graphics_system_->ResumeVblanks();
+    graphics_system_->Resume();
+    audio_system_->Resume();
+    Clock::ResumeGuestClock();
+    XELOGI("savestate: restore resumed, RestoreFromFile done");
+    restore_fence_.Signal();
+    return SavestateResult::kSuccess;
+  }
+
+  // Desktop fallback: suspend pause, then the pure core.
+  XELOGI("savestate: restore pausing...");
   Pause();
-  kernel_state_->TerminateTitle();
+  XELOGI("savestate: restore paused");
+  // (Windows 修复) 与 SaveToFile 一致:解压+重载耗时数秒,冻结期间停走
+  // guest 时钟,避免恢复出来的线程带着"已超时"的 deadline 运行。
+  Clock::PauseGuestClock();
+  const SavestateResult desktop_result = LoadState(path);
+  if (desktop_result != SavestateResult::kSuccess) {
+    // Parity with the pre-split behavior: stay paused on failure (the title
+    // is gone); the caller decides what to do with the session. 时钟保持
+    // 平衡:恢复走钟,避免后续会话的时间冻结。
+    Clock::ResumeGuestClock();
+    return desktop_result;
+  }
+  Clock::ResumeGuestClock();
+  // (Windows 修复) LoadState 恢复出的线程是挂起态,这里显式唤醒(对齐
+  // Android 路径的 wake 循环)。原先桌面端依赖 Emulator::Resume() 对
+  // !is_running() 线程的强制放飞分支兜底,该分支已删除。暂停时记录的
+  // 旧线程句柄已随 LoadState 的 TerminateTitle 全部失效,直接清空。
+  pause_suspended_handles_.clear();
+  {
+    auto restored =
+        kernel_state()->object_table()->GetObjectsByType<kernel::XThread>();
+    for (auto thread : restored) {
+      if (thread->thread()) {
+        thread->thread()->Resume(nullptr);
+      }
+    }
+  }
+  XELOGI("savestate: restore resuming");
+  Resume();
+  XELOGI("savestate: restore resumed, RestoreFromFile done");
+  restore_fence_.Signal();
+  return SavestateResult::kSuccess;
+#endif
+}
 
+SavestateResult Emulator::LoadState(const std::filesystem::path& path) {
+  // PURE restore core - performs NO pausing or resuming of the
+  // emulator. The caller has frozen every guest thread and quiesced the
+  // subsystem workers (see the contract in emulator.h). This decompresses
+  // the savestate if needed, validates the header, terminates the current
+  // title, restores every subsystem, and wakes the restored threads (they
+  // were created suspended; they run once the caller releases its freeze
+  // and unpauses the subsystems).
+
+  // Compressed savestates (zlib container, see CompressFile)
+  // are decompressed to a scratch file next to the save and restored from
+  // there; uncompressed legacy files are mmapped directly.
+  std::filesystem::path map_path = path;
+  ScopedDelete decompressed_scratch;
+  if (IsCompressedSavestate(path)) {
+    decompressed_scratch.path = path;
+    decompressed_scratch.path += ".tmp";
+    decompressed_scratch.armed = true;
+    XELOGI("savestate: decompressing {}...", path.string());
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!DecompressFile(path, decompressed_scratch.path)) {
+      XELOGE("savestate: decompression failed");
+      return SavestateResult::kFileError;
+    }
+    XELOGI("savestate: decompressed in {} ms",
+           std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - t0)
+               .count());
+    map_path = decompressed_scratch.path;
+  }
+
+  // Restore the emulator state from a file
+  auto map = MappedMemory::Open(map_path, MappedMemory::Mode::kReadWrite);
+  if (!map) {
+    XELOGE("savestate: restore mmap failed");
+    return SavestateResult::kFileError;
+  }
+
+  // Validate the header BEFORE pausing/terminating anything: a
+  // title mismatch must abort harmlessly (games booted from a launcher xex
+  // register the real title only later; terminating the bootstrap title
+  // before the check used to kill the session on early boot restores).
+  {
+    ByteStream peek(map->data(), map->size());
+    if (peek.Read<uint32_t>() != kEmulatorSaveSignature) {
+      XELOGE("savestate: bad signature");
+      return SavestateResult::kBadFormat;
+    }
+    constexpr uint32_t kSavestateFormatVersion = 3;
+    const uint32_t saved_format_version = peek.Read<uint32_t>();
+    if (saved_format_version != kSavestateFormatVersion) {
+      XELOGE("savestate: format version {} != {} (save made by an older "
+             "build); create a new savestate",
+             saved_format_version, kSavestateFormatVersion);
+      return SavestateResult::kBadFormat;
+    }
+    auto saved_has_title = peek.Read<bool>();
+    std::optional<uint32_t> saved_title;
+    if (saved_has_title) {
+      saved_title = peek.Read<uint32_t>();
+    }
+    // The guest clock ticks live right after the title id in the
+    // main stream; rewind here so the freshly resumed threads (and the 1ms
+    // KTHREAD tick writer) see save-time clocks from the very first update.
+    const bool saved_clock = peek.Read<bool>();
+    if (saved_clock) {
+      const uint64_t saved_ticks = peek.Read<uint64_t>();
+      const uint64_t saved_irq = peek.Read<uint64_t>();
+      Clock::RestoreGuestClockTicks(saved_ticks, saved_irq);
+      XELOGI("savestate: guest clock rewound to {} ticks / irq {}", saved_ticks,
+             saved_irq);
+    }
+    if (saved_title.has_value() && title_id_.has_value() &&
+        saved_title.value() != title_id_.value()) {
+      // The slot file name already encodes the game (URI hash) and
+      // the launcher picked it, so a mismatch here is emulator bookkeeping
+      // variance (launcher xex / older save), not a wrong-game restore.
+      // Continue with the restore.
+      XELOGW("savestate: running title {:08X} != saved {:08X}; restoring "
+             "anyway (slot belongs to this game)",
+             title_id_.value(), saved_title.value());
+      title_id_ = saved_title;
+    }
+  }
+
+  XELOGI("savestate: LoadState begin");
+  restoring_ = true;
+  struct RestoringReset {
+    Emulator* emulator;
+    ~RestoringReset() { emulator->restoring_ = false; }
+  } restoring_reset{this};
+
+  // The caller's freeze holds a global lock level on Android; the recursive
+  // global lock nests safely under it here.
   auto lock = global_critical_region::AcquireDirect();
   ByteStream stream(map->data(), map->size());
   if (stream.Read<uint32_t>() != kEmulatorSaveSignature) {
-    return false;
+    return SavestateResult::kBadFormat;
+  }
+  constexpr uint32_t kSavestateFormatVersion = 3;
+  if (stream.Read<uint32_t>() != kSavestateFormatVersion) {
+    XELOGE("savestate: format version mismatch (main read)");
+    return SavestateResult::kBadFormat;
   }
 
   auto has_title_id = stream.Read<bool>();
@@ -1412,33 +3439,62 @@ bool Emulator::RestoreFromFile(const std::filesystem::path& path) {
   } else {
     title_id = stream.Read<uint32_t>();
   }
-  if (title_id_.has_value() != title_id.has_value() ||
-      title_id_.value() != title_id.value()) {
-    // Swapping between titles is unsupported at the moment.
-    assert_always();
-    return false;
+  // Guest clock field - consumed for stream alignment; the early
+  // header peek above already performed the rewind.
+  if (stream.Read<bool>()) {
+    stream.Read<uint64_t>();
+    stream.Read<uint64_t>();
   }
+  if (title_id_.has_value() && title_id.has_value() &&
+      title_id_.value() != title_id.value()) {
+    // See the early header check - continue instead of aborting.
+    XELOGW("savestate: title mismatch {:08X} != {:08X}; restoring anyway",
+           title_id_.value(), title_id.value());
+    title_id_ = title_id;
+  }
+  if (!title_id_.has_value() && title_id.has_value()) {
+    // Early boot-restore: the title id may not be registered yet;
+    // adopt the savestate's (terminate+restore rebuilds the title anyway).
+    title_id_ = title_id;
+  }
+
+  // Terminate any loaded titles.
+  XELOGI("savestate: restore terminating title...");
+  kernel_state_->TerminateTitle();
+  XELOGI("savestate: restore title terminated");
+
+#if XE_PLATFORM_AX360E
+  // All old guest threads are gone; release the park request so the restored
+  // threads don't immediately park again when they replay their exports.
+  cpu::backend::a64::A64Backend::g_savestate_park_flag.store(
+      0, std::memory_order_release);
+#endif
 
   if (!processor_->Restore(&stream)) {
     XELOGE("Could not restore processor!");
-    return false;
+    return SavestateResult::kRestoreFailed;
   }
+  XELOGI("savestate: restored processor");
   if (!graphics_system_->Restore(&stream)) {
     XELOGE("Could not restore graphics system!");
-    return false;
+    return SavestateResult::kRestoreFailed;
   }
+  XELOGI("savestate: restored graphics");
   if (!audio_system_->Restore(&stream)) {
     XELOGE("Could not restore audio system!");
-    return false;
+    return SavestateResult::kRestoreFailed;
   }
+  XELOGI("savestate: restored audio");
   if (!kernel_state_->Restore(&stream)) {
     XELOGE("Could not restore kernel state!");
-    return false;
+    return SavestateResult::kRestoreFailed;
   }
+  XELOGI("savestate: restored kernel");
   if (!memory_->Restore(&stream)) {
     XELOGE("Could not restore memory!");
-    return false;
+    return SavestateResult::kRestoreFailed;
   }
+  XELOGI("savestate: restored memory");
 
   // Update the main thread.
   auto threads =
@@ -1450,12 +3506,19 @@ bool Emulator::RestoreFromFile(const std::filesystem::path& path) {
     }
   }
 
-  Resume();
+#if XE_PLATFORM_AX360E
+  // Release the global lock before waking the restored threads (they were
+  // created suspended). They may still block on the caller's freeze level
+  // until it thaws - by design.
+  lock.unlock();
+  for (auto thread : threads) {
+    if (thread->thread()) {
+      thread->thread()->Resume(nullptr);
+    }
+  }
+#endif
 
-  restore_fence_.Signal();
-  restoring_ = false;
-
-  return true;
+  return SavestateResult::kSuccess;
 }
 
 const std::filesystem::path Emulator::GetNewDiscPath(
@@ -1527,6 +3590,24 @@ bool Emulator::ExceptionCallback(Exception* ex) {
     return false;
   }
 
+  // Diagnostic + safety: an exception can arrive on a HOST thread that
+  // executes guest code (command-processor / audio worker running a guest
+  // callback). For those, XThread::GetCurrentThread() is null and the dump
+  // below would dereference it (assert in debug, SIGSEGV in release). Log the
+  // fault up-front so release boot crashes are diagnosable.
+  auto* current = kernel::XThread::GetCurrentThread();
+  XELOGE(
+      "guest exception: code={} host_pc={:016X} fault={:016X} "
+      "current_thread={:p}",
+      static_cast<int>(ex->code()), ex->pc(), ex->fault_address(),
+      static_cast<void*>(current));
+  if (!current) {
+    XELOGE(
+        "guest exception on a host thread (no current XThread); "
+        "cannot dump/suspend - propagating");
+    return false;
+  }
+
   // Within range. Pause the emulator and eat the exception.
   Pause();
 
@@ -1578,6 +3659,36 @@ bool Emulator::ExceptionCallback(Exception* ex) {
         fmt::format(" v{:<3} = [0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]\n", i,
                     context->v[i].u32[0], context->v[i].u32[1],
                     context->v[i].u32[2], context->v[i].u32[3]));
+  }
+  // Code context: 32B before / 32B after the guest PC, hex - lets
+  // the crash be disassembled offline from the log alone.
+  {
+    const uint32_t crash_guest_pc =
+        guest_function->MapMachineCodeToGuestAddress(ex->pc());
+    const uint32_t code_start = crash_guest_pc >= 32 ? crash_guest_pc - 32 : 0;
+    const auto* code_bytes =
+        memory_->TranslateVirtual<const uint8_t*>(code_start);
+    if (code_bytes) {
+      crash_msg.append(fmt::format("Code around 0x{:08X} (PC=0x{:08X}):\n",
+                                   code_start, crash_guest_pc));
+      for (int row = 0; row < 4; row++) {
+        uint32_t rowva = code_start + row * 16;
+        crash_msg.append(fmt::format(
+            " {:08X}: {:02X}{:02X}{:02X}{:02X} {:02X}{:02X}{:02X}{:02X} "
+            "{:02X}{:02X}{:02X}{:02X} {:02X}{:02X}{:02X}{:02X}\n",
+            rowva, code_bytes[row * 16 + 0], code_bytes[row * 16 + 1],
+            code_bytes[row * 16 + 2], code_bytes[row * 16 + 3],
+            code_bytes[row * 16 + 4], code_bytes[row * 16 + 5],
+            code_bytes[row * 16 + 6], code_bytes[row * 16 + 7],
+            code_bytes[row * 16 + 8], code_bytes[row * 16 + 9],
+            code_bytes[row * 16 + 10], code_bytes[row * 16 + 11],
+            code_bytes[row * 16 + 12], code_bytes[row * 16 + 13],
+            code_bytes[row * 16 + 14], code_bytes[row * 16 + 15]));
+      }
+    } else {
+      crash_msg.append(
+          fmt::format("Code around 0x{:08X}: UNMAPPED\n", code_start));
+    }
   }
   XELOGE("{}", crash_msg);
   std::string crash_dlg = fmt::format(

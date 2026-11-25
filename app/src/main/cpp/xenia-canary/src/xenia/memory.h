@@ -222,6 +222,11 @@ class BaseHeap {
   bool Restore(ByteStream* stream);
 
   void Reset();
+  // Clears page-table bookkeeping for a guest address range only,
+  // leaving the rest of the heap untouched (module reload must not wipe the
+  // tracking of other modules that share the heap - their pages would be
+  // silently dropped from savestates).
+  void ResetRange(uint32_t base_address, uint32_t size);
 
  protected:
   BaseHeap();

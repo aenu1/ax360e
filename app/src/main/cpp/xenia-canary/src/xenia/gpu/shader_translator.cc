@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <atomic>
+
 #include "xenia/gpu/shader_translator.h"
 
 #include <cstdarg>
@@ -418,7 +420,14 @@ void Shader::GatherVertexFetchInformation(
     }
   }
   if (!attrib) {
-    assert_not_zero(fetch_instr.attributes.stride);
+    // 战争机器 submits draws with a zero-stride vertex fetch; the
+    // release assert traps the whole process. Warn once and continue with
+    // the zero stride (draws may be wrong but the game runs).
+    static std::atomic<bool> warned_{false};
+    if (!warned_.exchange(true)) {
+      XELOGW("Shader: zero-stride vertex fetch (fetch const {}); continuing",
+             op.fetch_constant_index());
+    }
     VertexBinding vertex_binding;
     vertex_binding.binding_index = int(vertex_bindings_.size());
     vertex_binding.fetch_constant = op.fetch_constant_index();

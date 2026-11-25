@@ -318,6 +318,9 @@ class D3D12CommandProcessor final : public CommandProcessor {
 
   void OnPrimaryBufferEnd() override;
 
+  // (Windows 修复) 读档后执行恢复命令前同步失效宿主 GPU 缓存。
+  void OnPrimaryBufferBegin() override;
+
   Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
                      const uint32_t* host_address,
                      uint32_t dword_count) override;
@@ -445,6 +448,9 @@ class D3D12CommandProcessor final : public CommandProcessor {
   }
   // Need to await submission completion before calling.
   void ClearCommandAllocatorCache();
+
+  // (Windows 修复) 同步失效全部宿主 GPU 缓存(须先等待队列操作完成)。
+  void ClearCachesNow();
 
   // Request descriptors and automatically rebind the descriptor heap on the
   // draw command list. Refer to D3D12DescriptorHeapPool::Request for partial /

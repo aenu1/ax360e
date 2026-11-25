@@ -9,12 +9,15 @@
 
 #include "xenia/kernel/xobject.h"
 
+#include <atomic>
+
 #include "xenia/base/byte_stream.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xevent.h"
+#include "xenia/kernel/xtimer.h"
 #include "xenia/kernel/xfile.h"
 #include "xenia/kernel/xmodule.h"
 #include "xenia/kernel/xmutant.h"
@@ -26,6 +29,50 @@
 
 namespace xe {
 namespace kernel {
+
+// See xobject.h. Zero = no grace window open.
+std::atomic<uint64_t> thaw_grace_deadline_host_ms{0};
+
+// Wait-diagnostic budget for thread-object waits (see
+// XObject::Wait); restored-to-full by ResetWaitDiag around restores.
+std::atomic<uint32_t> waitdiag_budget{0};
+
+void ResetWaitDiag() {
+  waitdiag_budget.store(32, std::memory_order_relaxed);
+}
+
+namespace {
+bool InThawGrace() {
+  const uint64_t deadline =
+      thaw_grace_deadline_host_ms.load(std::memory_order_relaxed);
+  if (!deadline) {
+    return false;
+  }
+  const auto now_ms = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  return now_ms < deadline;
+}
+// During the thaw grace window a timed wait returns TIMEOUT at
+// once: the replayed call carries its FULL original timeout, and waiting it
+// out again stalls the game after every resume (polling threads).
+std::chrono::milliseconds AdjustWaitTimeout(
+    XThread* current_thread, std::chrono::milliseconds timeout_ms) {
+  if (timeout_ms == std::chrono::milliseconds::max() ||
+      !InThawGrace()) {
+    return timeout_ms;
+  }
+  // One fast iteration per thread per thaw window - see
+  // XThread::consume_thaw_grace. Threads without an XThread context
+  // (host workers running guest code) skip the grace entirely: they cannot
+  // be tracked one-shot and burning their queues is fatal.
+  if (current_thread && current_thread->consume_thaw_grace()) {
+    return std::chrono::milliseconds(0);
+  }
+  return timeout_ms;
+}
+}  // namespace
 
 XObject::XObject(Type type)
     : kernel_state_(nullptr), pointer_ref_count_(1), type_(type) {
@@ -167,7 +214,8 @@ object_ref<XObject> XObject::Restore(KernelState* kernel_state, Type type,
     case Type::Thread:
       return XThread::Restore(kernel_state, stream);
     case Type::Timer:
-      break;
+      // timers are savable now (see XTimer::Save)
+      return XTimer::Restore(kernel_state, stream);
     case Type::Undefined:
       break;
   }
@@ -209,11 +257,27 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
     // Object doesn't support waiting.
     return X_STATUS_SUCCESS;
   }
+#if XE_PLATFORM_AX360E
+  // Diagnostic: DW post-restore livelock - the main thread parks in
+  // a 1ms poll loop (KeWaitForSingleObjectEx on a thread handle, timeout
+  // -10000 = 1ms). Log thread-object waits so the poll target and timeout
+  // are visible; ResetWaitDiag() re-arms the cap around a restore so
+  // the boot-time budget doesn't hide the post-restore waits.
+  if (type() == XObject::Type::Thread) {
+    if (waitdiag_budget.load(std::memory_order_relaxed) > 0 &&
+        waitdiag_budget.fetch_sub(1, std::memory_order_relaxed) > 0) {
+      XELOGW("ax360e waitdiag: thread wait on {:08X} timeout={} ticks",
+             handle(), opt_timeout ? int64_t(*opt_timeout) : -1);
+    }
+  }
+#endif
 
   auto timeout_ms =
       opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
+  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(),
+                                       timeout_ms);
 
   auto result =
       xe::threading::Wait(wait_handle, alertable ? true : false, timeout_ms);
@@ -248,6 +312,8 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
       opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
+  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(),
+                                       timeout_ms);
 
   auto result = xe::threading::SignalAndWait(
       signal_object->GetWaitHandle(), wait_object->GetWaitHandle(),
@@ -291,6 +357,8 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
       opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
+  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(),
+                                       timeout_ms);
 
   X_STATUS status;
   uint32_t boost_increment = 0;

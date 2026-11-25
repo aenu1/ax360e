@@ -51,7 +51,7 @@ class Fence {
     cond_.notify_all();
   }
 
-  // (ax360e) Wait for the Fence to be signaled, up to timeout. Returns true
+  // Wait for the Fence to be signaled, up to timeout. Returns true
   // if signaled, false if the timeout elapsed. Used by subsystem Pause()
   // calls that must not hang the caller (the Android main thread) forever
   // when a worker cannot reach its pause fence.
@@ -518,6 +518,14 @@ class Thread : public WaitHandle {
   // The state of the thread object becomes signaled, releasing any other
   // threads that had been waiting for the thread to terminate.
   virtual void Terminate(int exit_code) = 0;
+
+#if XE_PLATFORM_AX360E
+  // PC at which this thread was interrupted when the suspend signal
+  // was delivered, or 0 if unknown. Only meaningful while the thread is
+  // suspended via the posix signal mechanism. Used by the Android savestate
+  // logic to tell whether a thread stopped in guest JIT code or in host code.
+  virtual uint64_t suspended_interrupted_pc() const { return 0; }
+#endif
 
  protected:
   std::string name_;

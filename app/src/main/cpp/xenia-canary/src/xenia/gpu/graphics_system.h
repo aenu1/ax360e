@@ -81,11 +81,19 @@ class GraphicsSystem {
   void EndTracing();
 
   bool is_paused() const { return paused_; }
-  void Pause();
+  bool Pause();  // false = subsystem worker did not quiesce
   void Resume();
 
-  bool Save(ByteStream* stream);
-  bool Restore(ByteStream* stream);
+  // See vblanks_suspended_: call after the subsystem workers are
+  // parked and before freezing the guests; clear before resuming them.
+  void SuspendVblanks() { vblanks_suspended_ = true; }
+  void ResumeVblanks() { vblanks_suspended_ = false; }
+  // Waits until no vblank interrupt callback is in flight (call after
+  // SuspendVblanks and before freezing the guests).
+  bool WaitForVblankDispatchDrained(std::chrono::milliseconds timeout);
+
+  virtual bool Save(ByteStream* stream);
+  virtual bool Restore(ByteStream* stream);
 
   std::pair<uint32_t, uint32_t> GetResolution() const;
 
@@ -127,11 +135,23 @@ class GraphicsSystem {
   std::unique_ptr<CommandProcessor> command_processor_;
 
   std::atomic<bool> paused_{false};
-  // (ax360e) True while a guest vblank ISR is executing on the vblank
+  // True while a guest vblank ISR is executing on the vblank
   // thread; Pause() spins until it clears so no ISR straddles the pause.
   std::atomic<bool> vblank_dispatch_active_{false};
   // Set on resume; the vblank thread starts its deadline from now.
   std::atomic<bool> vblank_deadline_reset_{false};
+  // Set while guest threads are frozen: dispatching the vblank
+  // interrupt into frozen guest code would wedge the interrupt callback (and
+  // with it the frame limiter thread) forever. Kept separate from paused_ so
+  // the subsystem workers can finish their in-flight guest callbacks - which
+  // may themselves wait on vblank-driven events - while winding down.
+  std::atomic<bool> vblanks_suspended_{false};
+  // Number of vblank interrupt callbacks currently executing on the
+  // frame limiter / CP threads. The freeze must wait for these to drain: a
+  // callback dispatched just before the guests freeze would block on frozen
+  // peers forever and - because it waits for an event only the NEXT vblank
+  // signals - permanently kill the vblank pipeline (screen-frozen game).
+  std::atomic<int> vblank_dispatch_in_flight_{0};
 
   uint32_t scaled_aspect_x_ = 0;
   uint32_t scaled_aspect_y_ = 0;

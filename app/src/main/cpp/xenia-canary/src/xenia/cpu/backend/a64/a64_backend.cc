@@ -17,6 +17,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
+#include "xenia/base/threading.h"
 #if XE_PLATFORM_WIN32
 #include "xenia/base/platform_win.h"
 #endif
@@ -133,6 +134,42 @@ HostToGuestThunk A64HelperEmitter::EmitHostToGuestThunk() {
   ldr(w11,
       ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext, fpcr_fpu))));
   msr(3, 3, 4, 4, 0, x11);
+#if XE_PLATFORM_AX360E
+  // One-shot reload of the live JIT register state restored from a
+  // savestate (thunk-park, kind 1). This MUST run here: x19 still points at the
+  // backend context and we have not yet branched into the guest. Placing it in
+  // the epilog (after the callee-saved restore below) would dereference the
+  // caller's restored x19 (not the backend context) and fault, and the epilog's
+  // ldp of x22-x28/q8-q15 would clobber the reloaded guest registers.
+  {
+    const auto gpr_off = [](uint32_t i) -> int32_t {
+      return static_cast<int32_t>(offsetof(A64BackendContext, saved_gprs) +
+                                  i * sizeof(uint64_t));
+    };
+    const auto vec_off = [](uint32_t i) -> int32_t {
+      return static_cast<int32_t>(offsetof(A64BackendContext, saved_vecs) +
+                                  i * 32);
+    };
+    ldr(w10,
+        ptr(x19, static_cast<int32_t>(offsetof(
+                     A64BackendContext, savestate_restore_pending))));
+    Xbyak_aarch64::Label no_reload;
+    cbz(w10, no_reload);
+    ldp(x22, x23, ptr(x19, gpr_off(0)));
+    ldp(x24, x25, ptr(x19, gpr_off(2)));
+    ldp(x26, x27, ptr(x19, gpr_off(4)));
+    ldr(x28, ptr(x19, gpr_off(6)));
+    for (uint32_t i = 0; i < 28; i += 2) {
+      ldp(Xbyak_aarch64::QReg(4 + i), Xbyak_aarch64::QReg(5 + i),
+          ptr(x19, vec_off(i / 2)));
+    }
+    mov(w10, 0);
+    str(w10,
+        ptr(x19, static_cast<int32_t>(offsetof(
+                     A64BackendContext, savestate_restore_pending))));
+    L(no_reload);
+  }
+#endif
   // x0 still holds target, x2 holds return address.
   // The guest function's prolog stores x0 to GUEST_RET_ADDR on its stack
   // frame. Move the target to a scratch reg and put the guest return
@@ -249,6 +286,120 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunk() {
 
   code_offsets.body = getSize();
 
+#if XE_PLATFORM_AX360E
+  // Spill the live JIT register state into the backend context so a
+  // savestate can serialize this thread without a host stack walker, and
+  // honor a pending park request at this safe transition point.
+  {
+    const auto gpr_off = [](uint32_t i) -> int32_t {
+      return static_cast<int32_t>(offsetof(A64BackendContext, saved_gprs) +
+                                  i * sizeof(uint64_t));
+    };
+    const auto vec_off = [](uint32_t i) -> int32_t {
+      return static_cast<int32_t>(offsetof(A64BackendContext, saved_vecs) +
+                                  i * 32);
+    };
+    // x22..x28 (guest-allocated GPRs; callee-saved so C preserves them).
+    stp(x22, x23, ptr(x19, gpr_off(0)));
+    stp(x24, x25, ptr(x19, gpr_off(2)));
+    stp(x26, x27, ptr(x19, gpr_off(4)));
+    str(x28, ptr(x19, gpr_off(6)));
+    // v4..v31 (guest-allocated VEC regs).
+    for (uint32_t i = 0; i < 28; i += 2) {
+      stp(Xbyak_aarch64::QReg(4 + i), Xbyak_aarch64::QReg(5 + i),
+          ptr(x19, vec_off(i / 2)));
+    }
+    // Host LR (JIT call site) and the thunk arguments.
+    str(x30,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                               saved_host_lr))));
+    stp(x0, x1,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                               saved_thunk_args))));
+    str(x2,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                               saved_thunk_args) +
+                                       16)));
+    // host_call_depth++
+    ldr(w10,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                               host_call_depth))));
+    add(w10, w10, 1);
+    str(w10,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                               host_call_depth))));
+    // Mark this safe point as a guest->host thunk transition so
+    // XThread::Save derives the replay PC from saved_host_lr and reloads the
+    // spilled saved_gprs/saved_vecs on restore (park kind 1).
+    mov(w10, 1);
+    str(w10,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                               savestate_park_kind))));
+    // Park request: suspend ourselves at this safe transition point.
+    mov(x9, reinterpret_cast<uint64_t>(&A64Backend::g_savestate_park_flag));
+    ldr(w10, ptr(x9));
+    Xbyak_aarch64::Label no_park;
+    cbz(w10, no_park);
+    // The park call is a C call: it clobbers every caller-saved
+    // register AND the guest-allocated callee-saved state must survive for
+    // the pause/resume path (unlike a restore, execution continues right
+    // here with the LIVE registers). Spill the full set around it - the
+    // guest GPRs/VECs were just written to the backend context by the spill
+    // above, so only x0-x8/x16-x18/v0-v3 need stack slots.
+    sub(sp, sp, 192);
+    stp(x0, x1, ptr(sp, 0));
+    stp(x2, x3, ptr(sp, 16));
+    stp(x4, x5, ptr(sp, 32));
+    stp(x6, x7, ptr(sp, 48));
+    stp(x8, x16, ptr(sp, 64));
+    stp(q0, q1, ptr(sp, 80));
+    stp(q2, q3, ptr(sp, 112));
+    stp(x17, x17, ptr(sp, 144));
+    str(q4, ptr(sp, 160));
+    str(x18, ptr(sp, 176));
+    ldr(w1, ptr(x9, static_cast<int32_t>(
+                        reinterpret_cast<uint64_t>(&A64Backend::
+                                                       g_savestate_park_gen) -
+                        reinterpret_cast<uint64_t>(
+                            &A64Backend::g_savestate_park_flag))));
+    mov(x0, x20);  // PPCContext*
+    mov(x9, reinterpret_cast<uint64_t>(&A64Backend::SavestateParkHost));
+    blr(x9);
+    // Reload everything clobbered by the park call: caller-saved from the
+    // stack, guest-allocated x22-x28/v4-v31 from the context spill above.
+    ldp(x0, x1, ptr(sp, 0));
+    ldp(x2, x3, ptr(sp, 16));
+    ldp(x4, x5, ptr(sp, 32));
+    ldp(x6, x7, ptr(sp, 48));
+    ldp(x8, x16, ptr(sp, 64));
+    ldp(q0, q1, ptr(sp, 80));
+    ldp(q2, q3, ptr(sp, 112));
+    ldr(x17, ptr(sp, 144));
+    ldr(q4, ptr(sp, 160));
+    ldr(x18, ptr(sp, 176));
+    add(sp, sp, 192);
+    {
+      const auto gpr_off = [](uint32_t i) -> int32_t {
+        return static_cast<int32_t>(offsetof(A64BackendContext, saved_gprs) +
+                                    i * sizeof(uint64_t));
+      };
+      const auto vec_off = [](uint32_t i) -> int32_t {
+        return static_cast<int32_t>(offsetof(A64BackendContext, saved_vecs) +
+                                    i * 32);
+      };
+      ldp(x22, x23, ptr(x19, gpr_off(0)));
+      ldp(x24, x25, ptr(x19, gpr_off(2)));
+      ldp(x26, x27, ptr(x19, gpr_off(4)));
+      ldr(x28, ptr(x19, gpr_off(6)));
+      for (uint32_t i = 0; i < 28; i += 2) {
+        ldp(Xbyak_aarch64::QReg(4 + i), Xbyak_aarch64::QReg(5 + i),
+            ptr(x19, vec_off(i / 2)));
+      }
+    }
+    L(no_park);
+  }
+#endif
+
   // Call host function.
   // AAPCS64: x0=first arg. We set x0=context (from x20).
   mov(x9, x0);   // x9 = target function (scratch)
@@ -262,6 +413,17 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunk() {
   ldr(w11,
       ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext, fpcr_fpu))));
   msr(3, 3, 4, 4, 0, x11);
+
+#if XE_PLATFORM_AX360E
+  // host_call_depth-- on the way back to the guest.
+  ldr(w10,
+      ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                             host_call_depth))));
+  sub(w10, w10, 1);
+  str(w10,
+      ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
+                                             host_call_depth))));
+#endif
 
   code_offsets.epilog = getSize();
 
@@ -731,6 +893,14 @@ void A64Backend::InitializeBackendContext(void* ctx) {
   a64_ctx->fpcr_vmx = DEFAULT_VMX_FPCR;
   a64_ctx->flags = (1U << kA64BackendNJMOn);  // NJM on by default
   a64_ctx->guest_tick_count = Clock::GetGuestTickCountPointer();
+#if XE_PLATFORM_AX360E
+  // savestate_park_flag_addr stays null here (memset above), so the
+  // JIT guest-function-entry park check is a no-op by default. It is enabled
+  // only for real guest threads (see XThread::Create/Restore); host threads
+  // that run guest code (audio / command-processor workers) must never park,
+  // because the savestate freeze only tracks and thaws guest threads.
+  a64_ctx->savestate_park_flag_addr = nullptr;
+#endif
 
   // Allocate stackpoints for longjmp detection.
   if (cvars::a64_enable_host_guest_stack_synchronization) {
@@ -905,6 +1075,44 @@ bool A64Backend::ExceptionCallback(Exception* ex) {
 
   return processor()->OnThreadBreakpointHit(ex);
 }
+
+#if XE_PLATFORM_AX360E
+// Savestate support -------------------------------------------------
+std::atomic<uint32_t> A64Backend::g_savestate_park_flag{0};
+std::atomic<uint32_t> A64Backend::g_savestate_park_gen{0};
+
+void A64Backend::SavestateParkHost(void* raw_context, uint32_t seen_gen) {
+  // Close the flag TOCTOU: if the freeze that this thread saw has
+  // already been thawed (flag clear, or a newer generation is active), do
+  // not suspend - nobody would come back to wake us.
+  if (g_savestate_park_flag.load(std::memory_order_acquire) == 0 ||
+      g_savestate_park_gen.load(std::memory_order_acquire) != seen_gen) {
+    return;
+  }
+  auto* bc = reinterpret_cast<A64BackendContext*>(
+      reinterpret_cast<intptr_t>(raw_context) -
+      static_cast<intptr_t>(sizeof(A64BackendContext)));
+  bc->savestate_parked.store(1, std::memory_order_release);
+  auto* thread = xe::threading::Thread::GetCurrentThread();
+  if (thread) {
+    thread->Suspend(nullptr);
+  }
+  // Woken again by the savestate thaw path.
+  bc->savestate_parked.store(0, std::memory_order_release);
+}
+
+uint32_t A64Backend::SavestateHostLrToGuestPc(uint64_t host_lr) {
+  if (!host_lr) {
+    return 0;
+  }
+  auto* fn = code_cache_->LookupFunction(static_cast<uintptr_t>(host_lr));
+  if (!fn) {
+    return 0;
+  }
+  return static_cast<uint32_t>(
+      fn->MapMachineCodeToGuestAddress(static_cast<uintptr_t>(host_lr)));
+}
+#endif  // XE_PLATFORM_AX360E
 
 }  // namespace a64
 }  // namespace backend

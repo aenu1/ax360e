@@ -397,7 +397,24 @@ void CommandProcessor::WorkerThreadMain() {
     }
     assert_true(read_ptr_index_ != write_ptr_index);
 
+    if (cp_restore_log_pending_) {
+      cp_restore_log_pending_ = false;
+      XELOGI("ax360e: CP worker consuming post-restore delta read={:X} "
+             "write={:X}",
+             read_ptr_index_, write_ptr_index);
+    }
+
+    // Liveness heartbeat: proves the worker keeps consuming the
+    // ring (a wedged CP freezes the game with a static last frame).
+    static std::atomic<uint64_t> s_exec_count_{0};
+    if ((s_exec_count_.fetch_add(1) % 600) == 0) {
+      XELOGI("ax360e: CP heartbeat #{}", s_exec_count_.load());
+    }
+
     // Execute. Note that we handle wraparound transparently.
+    // (Windows 修复) 执行恢复出的命令前先给后端机会失效宿主 GPU 缓存
+    // (读档后 guest 内存已是存档时刻内容,旧缓存会导致画面缺失/黑屏)。
+    OnPrimaryBufferBegin();
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
 
     // TODO(benvanik): use reader->Read_update_freq_ and only issue after moving
@@ -416,24 +433,35 @@ void CommandProcessor::WorkerThreadMain() {
   ShutdownContext();
 }
 
-void CommandProcessor::Pause() {
+bool CommandProcessor::Pause() {
   if (paused_.exchange(true)) {
-    return;
+    return true;
   }
 
-  // (ax360e) Event, not thread Suspend(): a Resume() landing before the
+  // Event, not thread Suspend(): a Resume() landing before the
   // worker suspends would be lost forever; an early event Set() is
-  // remembered (XenDroid soft pause).
-  threading::Fence fence;
-  CallInThread([this, &fence]() {
-    fence.Signal();
+  // remembered (XenDroid soft pause). The fence is kept alive by the lambda
+  // so it stays valid even if this function times out and returns before
+  // the worker runs it.
+  auto fence = std::make_shared<threading::Fence>();
+  CallInThread([this, fence]() {
+    fence->Signal();
     threading::Wait(pause_resume_event_.get(), false);
   });
 
-  // (ax360e) Bounded: a worker wedged in a guest syscall must not hang the
-  // caller; paused_ is already set and the worker parks at the lambda when
-  // it gets there.
-  fence.WaitFor(std::chrono::milliseconds(1000));
+  // Generous bounded wait: while this waits the guest threads are
+  // still RUNNING, so a worker mid-guest-interrupt-callback can complete it
+  // and reach the fence. Proceeding with the worker still inside guest code
+  // wedges the callback against the about-to-be-frozen guests forever - a
+  // timeout reports failure so the freeze aborts instead. The worker parks
+  // at the event on its own when it gets there (paused_ stays set), and a
+  // later Resume() releases it.
+  if (!fence->WaitFor(std::chrono::milliseconds(3000))) {
+    XELOGW("CommandProcessor::Pause: worker didn't reach the pause fence in "
+           "3s");
+    return false;
+  }
+  return true;
 }
 
 void CommandProcessor::Resume() {
@@ -453,6 +481,10 @@ bool CommandProcessor::Save(ByteStream* stream) {
   stream->Write<uint32_t>(read_ptr_update_freq_);
   stream->Write<uint32_t>(read_ptr_writeback_ptr_);
   stream->Write<uint32_t>(write_ptr_index_.load());
+  // The vblank/swap counter the guest polls (VdSwap sequencing);
+  // restoring it keeps games waiting on "counter > N" from hanging after a
+  // load.
+  stream->Write<uint32_t>(counter_);
 
   return true;
 }
@@ -466,6 +498,27 @@ bool CommandProcessor::Restore(ByteStream* stream) {
   read_ptr_update_freq_ = stream->Read<uint32_t>();
   read_ptr_writeback_ptr_ = stream->Read<uint32_t>();
   write_ptr_index_.store(stream->Read<uint32_t>());
+  counter_ = stream->Read<uint32_t>();
+  // The active shader pointers reference Shader objects of the
+  // terminated title (destroyed by TerminateTitle) - drop them so the next
+  // packet re-binds from the restored processor/module state instead of
+  // dereferencing freed objects.
+  active_vertex_shader_ = nullptr;
+  active_pixel_shader_ = nullptr;
+  // Diagnostics: whether the worker actually consumes the restored
+  // pending ring delta (games frozen mid-D3D-fence-wait wedge forever if it
+  // does not - "CPU fence N, GPU fence N-k" in the D3D hang dump).
+  cp_restore_log_pending_ = true;
+  XELOGI("ax360e: CP restore read={:X} write={:X} writeback={:08X} "
+         "(pending {} words)",
+         read_ptr_index_, write_ptr_index_.load(), read_ptr_writeback_ptr_,
+         (write_ptr_index_.load() - read_ptr_index_) & 0xFFFFFFFF);
+
+  // (Windows 修复) 读档把 guest 内存恢复成存档时刻内容,但宿主侧 GPU 缓存
+  // (纹理/渲染目标/EDRAM/常量缓冲)还是读档前游戏的旧数据。请求失效,由
+  // worker 在执行任何恢复出的命令前同步清理(见 OnPrimaryBufferBegin),
+  // 否则画面缺失、跳过动画后黑屏。
+  ClearCaches();
 
   return true;
 }

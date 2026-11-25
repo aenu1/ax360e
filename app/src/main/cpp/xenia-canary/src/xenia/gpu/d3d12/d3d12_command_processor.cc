@@ -68,6 +68,50 @@ void D3D12CommandProcessor::ClearCaches() {
   cache_clear_requested_ = true;
 }
 
+// (Windows 修复) 同步失效全部宿主侧 GPU 缓存。调用方须已等待队列操作完成
+// (AwaitAllQueueOperationsCompletion)。读档恢复后 guest 内存是存档时刻内容,
+// 这些缓存若保留读档前游戏的旧数据,会导致画面缺失/黑屏。
+void D3D12CommandProcessor::ClearCachesNow() {
+  ClearCommandAllocatorCache();
+
+  ui::d3d12::util::ReleaseAndNull(scratch_buffer_);
+  scratch_buffer_size_ = 0;
+
+  if (bindless_resources_used_) {
+    texture_cache_bindless_sampler_map_.clear();
+    for (const auto& sampler_bindless_heap_overflowed :
+         sampler_bindless_heaps_overflowed_) {
+      sampler_bindless_heap_overflowed.first->Release();
+    }
+    sampler_bindless_heaps_overflowed_.clear();
+    sampler_bindless_heap_allocated_ = 0;
+  } else {
+    sampler_bindful_heap_pool_->ClearCache();
+    view_bindful_heap_pool_->ClearCache();
+  }
+  constant_buffer_pool_->ClearCache();
+
+  texture_cache_->ClearCache();
+
+  // Not clearing the root signatures as they're referenced by pipelines,
+  // which are not destroyed.
+
+  primitive_processor_->ClearCache();
+
+  render_target_cache_->ClearCache();
+
+  shared_memory_->ClearCache();
+}
+
+// (Windows 修复) 读档后 worker 恢复执行的第一批命令前,先把宿主 GPU 缓存
+// 清掉(帧关闭路径的清理太晚:第一帧仍会用旧缓存,卡在帧中则永不清理)。
+void D3D12CommandProcessor::OnPrimaryBufferBegin() {
+  if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
+    cache_clear_requested_ = false;
+    ClearCachesNow();
+  }
+}
+
 void D3D12CommandProcessor::InitializeShaderStorage(
     const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
     std::function<void()> completion_callback) {
@@ -3979,36 +4023,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
 
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;
-
-      ClearCommandAllocatorCache();
-
-      ui::d3d12::util::ReleaseAndNull(scratch_buffer_);
-      scratch_buffer_size_ = 0;
-
-      if (bindless_resources_used_) {
-        texture_cache_bindless_sampler_map_.clear();
-        for (const auto& sampler_bindless_heap_overflowed :
-             sampler_bindless_heaps_overflowed_) {
-          sampler_bindless_heap_overflowed.first->Release();
-        }
-        sampler_bindless_heaps_overflowed_.clear();
-        sampler_bindless_heap_allocated_ = 0;
-      } else {
-        sampler_bindful_heap_pool_->ClearCache();
-        view_bindful_heap_pool_->ClearCache();
-      }
-      constant_buffer_pool_->ClearCache();
-
-      texture_cache_->ClearCache();
-
-      // Not clearing the root signatures as they're referenced by pipelines,
-      // which are not destroyed.
-
-      primitive_processor_->ClearCache();
-
-      render_target_cache_->ClearCache();
-
-      shared_memory_->ClearCache();
+      ClearCachesNow();
     }
   }
 

@@ -418,10 +418,18 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       *playback_controller_locked = !media_player->IsTitleInPlaybackControl();
 
-      // Assert if game is not in control of playback.
-      assert_true(media_player->GetPlaybackController() ==
-                  apu::PlaybackController::Game);
-      assert_zero(!media_player->IsTitleInPlaybackControl());
+      // Downgraded from asserts to warnings: some titles (e.g.
+      // Adventure Time) query the playback controller before taking
+      // playback control; the out parameters above already carry the true
+      // state, which is a perfectly valid answer - the asserts killed such
+      // titles at boot.
+      if (media_player->GetPlaybackController() !=
+          apu::PlaybackController::Game) {
+        XELOGW("XMPGetPlaybackController: controller is not Game");
+      }
+      if (!media_player->IsTitleInPlaybackControl()) {
+        XELOGW("XMPGetPlaybackController: title not in playback control");
+      }
 
       return X_E_SUCCESS;
     }

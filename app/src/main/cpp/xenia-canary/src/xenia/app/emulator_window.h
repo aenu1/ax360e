@@ -60,6 +60,8 @@ class EmulatorWindow {
       uint32_t height);
 
   std::unique_ptr<xe::threading::Thread> Gamepad_HotKeys_Listener;
+  // Thread for the automatic savestate test (ss_test).
+  std::unique_ptr<xe::threading::Thread> ss_test_thread_;
 
   int32_t selected_title_index = -1;
 
@@ -285,6 +287,11 @@ class EmulatorWindow {
   void ShowFAQ();
   void ShowBuildCommit();
 
+  // 菜单即时存档/读档:槽位文件路径与后台执行入口(回调在 UI 线程,
+  // 实际的暂停-序列化-恢复由工作线程完成)。
+  std::filesystem::path GetSavestateSlotPath(int slot) const;
+  void SavestateSlot(bool save, int slot);
+
   EmulatorWindow::ControllerHotKey ProcessControllerHotkey(int buttons);
   void VibrateController(xe::hid::InputSystem* input_sys, uint32_t user_index,
                          bool vibrate = true);
@@ -316,6 +323,9 @@ class EmulatorWindow {
 
   bool emulator_initialized_ = false;
   std::atomic<bool> disable_hotkeys_ = false;
+  // 菜单触发的存档/读档是否正在执行(避免叠加第二个工作线程,
+  // 模拟器侧另有 kBusy 兜底)。
+  std::atomic<bool> menu_ss_in_flight_ = false;
 
   std::string base_title_;
   bool initializing_shader_storage_ = false;

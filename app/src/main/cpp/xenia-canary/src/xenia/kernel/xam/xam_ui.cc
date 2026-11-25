@@ -272,6 +272,14 @@ void MessageBoxDialog::OnDraw(ImGuiIO& io) {
       }
       ImGui::SameLine();
     }
+    // Gamepad activation: nav focus does not reliably land on the
+    // button on the Android input path, so A confirms the default button
+    // explicitly (the same detection approach as KeyboardInputDialog).
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+      chosen_button_ = default_button_;
+      ImGui::CloseCurrentPopup();
+      Close();
+    }
     ImGui::Spacing();
     ImGui::Spacing();
     ImGui::EndPopup();
@@ -488,7 +496,20 @@ static dword_result_t XamShowMessageBoxUi(
           new ui::ProfilePasscodeUI(imgui_drawer, title, text, result_ptr),
           close, overlapped);
     } else {
+      // Log what the box asks - the savestate guard refuses saves
+      // while it is up, so the text is the first debugging question.
+      std::string button_list;
+      for (const auto& button : buttons) {
+        if (!button_list.empty()) {
+          button_list += "|";
+        }
+        button_list += button;
+      }
+      XELOGI("XamShowMessageBoxUI: title='{}' text='{}' buttons=[{}] active={}",
+             title, text, button_list, uint32_t(active_button));
       auto close = [result_ptr](MessageBoxDialog* dialog) -> X_RESULT {
+        XELOGI("XamShowMessageBoxUI: dialog closed, chosen={}",
+               dialog->chosen_button());
         result_ptr->ButtonPressed = dialog->chosen_button();
         kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
         return X_ERROR_SUCCESS;

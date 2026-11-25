@@ -9,6 +9,8 @@
 
 #include "xenia/cpu/processor.h"
 
+#include <cstring>
+
 #include "xenia/base/assert.h"
 #include "xenia/base/atomic.h"
 #include "xenia/base/byte_order.h"
@@ -263,11 +265,17 @@ Function* Processor::ResolveFunction(uint32_t address) {
     auto function = LookupFunction(address);
 
     if (!function) {
+      XELOGE(
+          "ResolveFunction({:08X}) failed: LookupFunction null "
+          "(module={})",
+          address, reinterpret_cast<void*>(LookupModule(address)));
       entry_table_.MarkFailed(entry);
       return nullptr;
     }
 
     if (!DemandFunction(function)) {
+      XELOGE("ResolveFunction({:08X}) failed: DemandFunction/compile",
+             address);
       entry_table_.MarkFailed(entry);
       return nullptr;
     }
@@ -371,7 +379,8 @@ bool Processor::Execute(ThreadState* thread_state, uint32_t address) {
   auto function = ResolveFunction(address);
   if (!function) {
     // Symbol not found in any module.
-    XELOGCPU("Execute({:08X}): failed to find function", address);
+    XELOGCPU("Execute({:08X}): failed to find function (module={})", address,
+             reinterpret_cast<void*>(LookupModule(address)));
     return false;
   }
 
@@ -402,7 +411,8 @@ bool Processor::ExecuteRaw(ThreadState* thread_state, uint32_t address) {
   auto function = ResolveFunction(address);
   if (!function) {
     // Symbol not found in any module.
-    XELOGCPU("Execute({:08X}): failed to find function", address);
+    XELOGCPU("ExecuteRaw({:08X}): failed to find function (module={})", address,
+             reinterpret_cast<void*>(LookupModule(address)));
     return false;
   }
 
@@ -991,13 +1001,24 @@ bool Processor::StepToGuestAddress(uint32_t thread_id, uint32_t pc) {
     }
   }
 
-  // Instruct the thread to step forwards.
+  // The breakpoint MUST be registered with the processor: the UD2
+  // exception handler (OnThreadBreakpointHit) only fires callbacks for
+  // breakpoints in its list, so an unregistered stack-local breakpoint never
+  // signals its fence and any thread not already at a synchronizing
+  // instruction hangs the savestate forever. AddBreakpoint also installs it
+  // while the execution state is kRunning.
   threading::Fence fence;
   cpu::Breakpoint bp(
       this, Breakpoint::AddressType::kGuest, pc,
-      [&fence](Breakpoint* breakpoint, ThreadDebugInfo* thread_info,
-               uint64_t host_address) { fence.Signal(); });
-  bp.Resume();
+      [&fence, thread_id](Breakpoint* breakpoint, ThreadDebugInfo* thread_info,
+                          uint64_t host_address) {
+        if (thread_info->thread_id != thread_id) {
+          // Another thread crossed the patched guest address while thawed.
+          return;
+        }
+        fence.Signal();
+      });
+  AddBreakpoint(&bp);
 
   // HACK
   auto thread_info = QueryThreadDebugInfo(thread_id);
@@ -1006,8 +1027,23 @@ bool Processor::StepToGuestAddress(uint32_t thread_id, uint32_t pc) {
     thread_info->thread->thread()->Resume(&suspend_count);
   }
 
-  fence.Wait();
+  // Bounded wait: a thread blocked on a wait that only other
+  // (suspended) threads can satisfy will never reach the breakpoint; hanging
+  // here forever would freeze the whole emulator mid-savestate.
+  XELOGI("savestate: StepToGuestAddress({}): waiting to reach {:08X}",
+         thread_id, pc);
+  const bool reached = fence.WaitFor(std::chrono::seconds(10));
   bp.Suspend();
+  RemoveBreakpoint(&bp);
+  if (!reached) {
+    XELOGE(
+        "savestate: StepToGuestAddress({}): thread did not reach {:08X} "
+        "within 10s",
+        thread_id, pc);
+    // Re-suspend the runaway thread so the emulator stays frozen.
+    thread_info->thread->thread()->Suspend(nullptr);
+    return false;
+  }
 
   return true;
 }
@@ -1029,31 +1065,42 @@ uint32_t Processor::StepIntoGuestBranchTarget(uint32_t thread_id, uint32_t pc) {
   if (d.code == 0x4E800020) {
     // blr
     uint32_t nia = uint32_t(context->lr);
-    StepToGuestAddress(thread_id, nia);
+    if (!StepToGuestAddress(thread_id, nia)) {
+      return 0;
+    }
     pc = nia;
   } else if (d.code == 0x4E800420) {
     // bctr
     uint32_t nia = uint32_t(context->ctr);
-    StepToGuestAddress(thread_id, nia);
+    if (!StepToGuestAddress(thread_id, nia)) {
+      return 0;
+    }
     pc = nia;
   } else if (opcode == PPCOpcode::bx) {
     // bx
     uint32_t nia = d.I.ADDR();
-    StepToGuestAddress(thread_id, nia);
+    if (!StepToGuestAddress(thread_id, nia)) {
+      return 0;
+    }
     pc = nia;
   } else if (opcode == PPCOpcode::bcx || opcode == PPCOpcode::bcctrx ||
              opcode == PPCOpcode::bclrx) {
     threading::Fence fence;
-    auto callback = [&fence, &pc](Breakpoint* breakpoint,
-                                  ThreadDebugInfo* thread_info,
-                                  uint64_t host_address) {
+    // Registered so the breakpoint actually fires (see
+    // StepToGuestAddress); only a hit by the target thread counts.
+    auto callback = [&fence, &pc, thread_id](Breakpoint* breakpoint,
+                                             ThreadDebugInfo* thread_info,
+                                             uint64_t host_address) {
+      if (thread_info->thread_id != thread_id) {
+        return;
+      }
       pc = breakpoint->guest_address();
       fence.Signal();
     };
 
     cpu::Breakpoint bpf(this, Breakpoint::AddressType::kGuest, pc + 4,
                         callback);
-    bpf.Resume();
+    AddBreakpoint(&bpf);
 
     uint32_t nia = 0;
     if (opcode == PPCOpcode::bcx) {
@@ -1068,7 +1115,7 @@ uint32_t Processor::StepIntoGuestBranchTarget(uint32_t thread_id, uint32_t pc) {
     }
 
     cpu::Breakpoint bpt(this, Breakpoint::AddressType::kGuest, nia, callback);
-    bpt.Resume();
+    AddBreakpoint(&bpt);
 
     // HACK
     uint32_t suspend_count = 1;
@@ -1076,9 +1123,20 @@ uint32_t Processor::StepIntoGuestBranchTarget(uint32_t thread_id, uint32_t pc) {
       thread->thread()->Resume(&suspend_count);
     }
 
-    fence.Wait();
+    // Bounded for the same reason as StepToGuestAddress.
+    const bool reached = fence.WaitFor(std::chrono::seconds(10));
     bpt.Suspend();
     bpf.Suspend();
+    RemoveBreakpoint(&bpt);
+    RemoveBreakpoint(&bpf);
+    if (!reached) {
+      XELOGE(
+          "savestate: StepIntoGuestBranchTarget({}): thread did not take a "
+          "branch within 10s",
+          thread_id);
+      thread->thread()->Suspend(nullptr);
+      return 0;
+    }
   }
 
   return pc;
@@ -1103,6 +1161,8 @@ uint32_t Processor::StepToGuestSafePoint(uint32_t thread_id, bool ignore_host) {
   size_t count = stack_walker_->CaptureStackTrace(
       thread->thread()->native_handle(), frame_host_pcs, 0,
       xe::countof(frame_host_pcs), nullptr, nullptr);
+  XELOGI("savestate: StepToGuestSafePoint({}): stack walk captured {} frames",
+         thread_id, count);
   stack_walker_->ResolveStack(frame_host_pcs, cpu_frames, count);
   if (count == 0) {
     return 0;
@@ -1129,13 +1189,18 @@ uint32_t Processor::StepToGuestSafePoint(uint32_t thread_id, bool ignore_host) {
     }
 
     pc = frame.guest_pc;
+    XELOGI("savestate: StepToGuestSafePoint({}): in guest code at {:08X}",
+           thread_id, pc);
 
     // We're in guest code.
     // First: Find a synchronizing instruction and go to it.
     xe::cpu::ppc::PPCDecodeData d;
     const xe::cpu::ppc::PPCOpcodeInfo* sync_info = nullptr;
     d.address = cpu_frames[0].guest_pc - 4;
-    do {
+    // Bound the forward scan: guest_pc can be a return address just
+    // after a call into a region without sync opcodes; scanning unboundedly
+    // could walk the whole guest image.
+    for (int scan = 0; scan < 16384; ++scan) {
       d.address += 4;
       d.code =
           xe::load_and_swap<uint32_t>(memory()->TranslateVirtual(d.address));
@@ -1144,10 +1209,19 @@ uint32_t Processor::StepToGuestSafePoint(uint32_t thread_id, bool ignore_host) {
         sync_info = &opcode_info;
         break;
       }
-    } while (true);
+    }
+    if (!sync_info) {
+      XELOGE(
+          "savestate: StepToGuestSafePoint({}): no sync opcode found near "
+          "{:08X}",
+          thread_id, pc);
+      return 0;
+    }
 
     if (d.address != pc) {
-      StepToGuestAddress(thread_id, d.address);
+      if (!StepToGuestAddress(thread_id, d.address)) {
+        return 0;
+      }
       pc = d.address;
     }
 
@@ -1160,38 +1234,92 @@ uint32_t Processor::StepToGuestSafePoint(uint32_t thread_id, bool ignore_host) {
       pc = StepIntoGuestBranchTarget(thread_id, d.address);
     }
   } else {
-    // We're in host code. Search backwards til we can get an idea of where
-    // we are.
+    // We're in host code. Search backwards til we can get an idea of where we
+    // are.
+    XELOGI("savestate: StepToGuestSafePoint({}): in host code at {:p}",
+           thread_id, reinterpret_cast<void*>(cpu_frames[0].host_pc));
+    // Dump the resolved stack so a stuck savestate thread can be
+    // diagnosed from the log alone.
+    for (size_t i = 0; i < count && i < 16; ++i) {
+      auto& df = cpu_frames[i];
+      if (df.type == cpu::StackFrame::Type::kGuest) {
+        XELOGI("savestate:   [{}] guest {:p} -> guest_pc {:08X}", i,
+               reinterpret_cast<void*>(df.host_pc), df.guest_pc);
+      } else {
+        XELOGI("savestate:   [{}] host {:p} ({})", i,
+               reinterpret_cast<void*>(df.host_pc), df.host_symbol.name);
+      }
+    }
     cpu::GuestFunction* thunk_func = nullptr;
     cpu::Export* export_data = nullptr;
     uint32_t first_pc = 0;
     for (int i = 0; i < count; i++) {
       auto& frame = cpu_frames[i];
-      if (frame.type == cpu::StackFrame::Type::kGuest && frame.guest_pc) {
-        auto func = frame.guest_symbol.function;
-        assert_true(func->is_guest());
+      if (frame.type != cpu::StackFrame::Type::kGuest) {
+        continue;
+      }
+      auto func = frame.guest_symbol.function;
+      if (!func || !func->is_guest()) {
+        continue;
+      }
+      auto* guest_func = reinterpret_cast<cpu::GuestFunction*>(func);
+      if (!first_pc && frame.guest_pc) {
+        first_pc = frame.guest_pc;
+      }
+      // The export thunk frame itself has guest_pc == 0 (it is not
+      // real guest code) but still resolves to the export's GuestFunction, so
+      // accept it too - otherwise a thread parked inside an export is never
+      // recognized and the save tries to (impossibly) step it out.
+      if (guest_func->export_data()) {
+        thunk_func = guest_func;
+        export_data = guest_func->export_data();
+        break;
+      }
+    }
 
-        if (!first_pc) {
-          first_pc = frame.guest_pc;
+    // A thread parked in a host wait (guest sleep loop, kernel wait)
+    // can never promptly return to its caller, exactly like a blocking
+    // export: save at the thunk so the export is replayed on restore (a
+    // re-executed sleep/wait is harmless).
+    bool parked_in_host_wait = false;
+    for (size_t i = 0; i < count && i < 4; ++i) {
+      auto& df = cpu_frames[i];
+      if (df.type != cpu::StackFrame::Type::kGuest) {
+        for (const char* wait_sym :
+             {"ZwDelayExecution", "RtlDelayExecution", "SleepEx", "Sleep",
+              "ZwWaitForSingleObject", "ZwWaitForMultipleObjects",
+              "ZwWaitForAlertByThreadId", "WaitForSingleObject",
+              "WaitForMultipleObjects", "RtlSleepConditionVariable",
+              "RtlAcquireSRWLock", "RtlEnterCriticalSection",
+              "NtWaitForAlertByThreadId"}) {
+          if (std::strstr(df.host_symbol.name, wait_sym) == df.host_symbol.name) {
+            parked_in_host_wait = true;
+            break;
+          }
         }
-
-        thunk_func = reinterpret_cast<cpu::GuestFunction*>(func);
-        export_data = thunk_func->export_data();
-        if (export_data) {
+        if (parked_in_host_wait) {
           break;
         }
       }
     }
 
-    // If the export is blocking, we wrap up and save inside the export thunk.
-    // When we're restored, we'll call the blocking export again.
+    // If the export is blocking (or the thread is parked in a host wait), we
+    // wrap up and save inside the export thunk. When we're restored, we'll
+    // call the export again.
     // Otherwise, we return from the thunk and save.
-    if (export_data && export_data->tags & cpu::ExportTag::kBlocking) {
+    if (export_data &&
+        ((export_data->tags & cpu::ExportTag::kBlocking) || parked_in_host_wait)) {
       pc = thunk_func->address();
+      XELOGI(
+          "savestate: StepToGuestSafePoint({}): saving at export thunk {:08X}"
+          "{}",
+          thread_id, pc, parked_in_host_wait ? " (parked in host wait)" : "");
     } else if (export_data) {
       // Non-blocking. Run until we return from the thunk.
       pc = static_cast<uint32_t>(thread->thread_state()->context()->lr);
-      StepToGuestAddress(thread_id, pc);
+      if (!StepToGuestAddress(thread_id, pc)) {
+        return 0;
+      }
     } else if (first_pc) {
       // We're in the MMIO handler/mfmsr/something calling out of the guest
       // that doesn't use an export. If the current instruction is
@@ -1205,7 +1333,9 @@ uint32_t Processor::StepToGuestSafePoint(uint32_t thread_id, bool ignore_host) {
         pc = first_pc;
       } else {
         // Step forward and run this logic again.
-        StepToGuestAddress(thread_id, first_pc + 4);
+        if (!StepToGuestAddress(thread_id, first_pc + 4)) {
+          return 0;
+        }
         return StepToGuestSafePoint(thread_id, true);
       }
     } else {

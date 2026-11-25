@@ -58,7 +58,8 @@ class AudioSystem {
   bool Restore(ByteStream* stream);
 
   bool is_paused() const { return paused_; }
-  void Pause();
+  // (probe)
+  bool Pause();  // false = worker did not quiesce
   void Resume();
 
  protected:
@@ -67,6 +68,7 @@ class AudioSystem {
   virtual void Initialize();
 
   void WorkerThreadMain();
+
 
   virtual X_STATUS CreateDriver(size_t index,
                                 xe::threading::Semaphore* semaphore,
@@ -100,6 +102,9 @@ class AudioSystem {
   std::unique_ptr<xe::threading::Event> pending_work_event_;
 
   bool paused_ = false;
+  // Pause() force-suspended the worker (stuck in a guest
+  // callback); Resume() must release that suspension.
+  std::atomic<bool> worker_force_suspended_{false};
   threading::Fence pause_fence_;
   std::unique_ptr<threading::Event> resume_event_;
 };

@@ -93,6 +93,11 @@ bool XNotifyListener::Save(ByteStream* stream) {
   SaveObject(stream);
 
   stream->Write(mask_);
+  // Must match XNotifyListener::Restore, which reads mask (u64),
+  // is_system (u32), max_version (u32) in that order. Omitting is_system here
+  // desynchronized the savestate stream (garbage notification count -> the
+  // restore loop read past the end of the mapping and aborted).
+  stream->Write(is_system_);
   stream->Write(max_version_);
   stream->Write(notifications_.size());
   for (auto pair : notifications_) {

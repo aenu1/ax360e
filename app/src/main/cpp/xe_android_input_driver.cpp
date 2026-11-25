@@ -96,6 +96,16 @@ namespace xe {
 
                 if (/*window()->HasFocus() && */1) {
                     //XELOGI("AID:GetState:HasFocus");
+                    const auto now = std::chrono::steady_clock::now();
+                    for (size_t i = 0; i < key_status_.size(); ++i) {
+                        // Release deferred taps once their minimum
+                        // hold window has elapsed.
+                        if (key_release_pending_[i] &&
+                            now >= key_hold_until_[i]) {
+                            key_status_[i].pressed = false;
+                            key_release_pending_[i] = false;
+                        }
+                    }
                     for (const KeyStatus& ks : key_status_) {
                         if (!ks.pressed) continue;
                         switch (ks.id) {
@@ -264,7 +274,19 @@ namespace xe {
                 auto global_lock = global_critical_region_.Acquire();
                 prev_key_status_[key_index] = key_status_[key_index];
 
-                key_status_[key_index].pressed = pressed;
+                const auto now = std::chrono::steady_clock::now();
+                if (pressed) {
+                    key_status_[key_index].pressed = true;
+                    key_hold_until_[key_index] =
+                        now + std::chrono::milliseconds(kMinKeyHoldMs);
+                    key_release_pending_[key_index] = false;
+                } else if (now < key_hold_until_[key_index]) {
+                    // Up arrived inside the minimum hold window: defer the
+                    // release to the next GetState poll after the window.
+                    key_release_pending_[key_index] = true;
+                } else {
+                    key_status_[key_index].pressed = false;
+                }
                 key_status_[key_index].value = value;
 
                 key_status_mask_ |= (1 << key_index);
