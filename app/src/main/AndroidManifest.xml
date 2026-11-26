@@ -24,6 +24,7 @@
         android:theme="@style/AppTheme"
         android:requestLegacyExternalStorage="true"
         android:allowNativeHeapPointerTagging="false"
+        android:enableOnBackInvokedCallback="false"
         tools:targetApi="31" >
 <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID"
 android:value="ca-app-pub-5412294626339113~5712703744" />
