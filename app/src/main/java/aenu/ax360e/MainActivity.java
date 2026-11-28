@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -38,8 +39,8 @@ import android.view.Window;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
+import android.widget.GridView;
 import android.widget.ImageView;
-import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -55,6 +56,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.documentfile.provider.DocumentFile;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -93,24 +95,27 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void onItemClick(AdapterView<?> l, View v, int position,long id)
         {
-
-            Emulator.GameInfo meta_info=((GameMetaInfoAdapter)l.getAdapter()).getMetaInfo(position);
-
-            Intent intent = new Intent("aenu.intent.action.AX360E");
-            intent.setPackage(getPackageName());
-
-            intent.putExtra(EmulatorActivity.EXTRA_GAME_URI,meta_info.uri);
-
-            File custom_config_file=Application.get_custom_config(meta_info.title_id);
-            if(custom_config_file.exists()){
-                intent.putExtra(EmulatorActivity.EXTRA_CONFIG_PATH, custom_config_file.getAbsolutePath());
-            }
-
-            startActivity(intent);
+            start_game(((GameMetaInfoAdapter)l.getAdapter()).getMetaInfo(position));
         }
     };
 
-    ListView list_view;
+    void start_game(Emulator.GameInfo meta_info){
+        Intent intent = new Intent("aenu.intent.action.AX360E");
+        intent.setPackage(getPackageName());
+
+        intent.putExtra(EmulatorActivity.EXTRA_GAME_URI,meta_info.uri);
+
+        File custom_config_file=Application.get_custom_config(meta_info.title_id);
+        if(custom_config_file.exists()){
+            intent.putExtra(EmulatorActivity.EXTRA_CONFIG_PATH, custom_config_file.getAbsolutePath());
+        }
+
+        startActivity(intent);
+    }
+
+    GridView game_list;
+    View game_row_scroll;
+    SwipeRefreshLayout swipe_refresh;
     ProgressBar progress;
     ProgressTask progress_task;
     Emulator.Config config;
@@ -170,11 +175,30 @@ public class MainActivity extends AppCompatActivity {
             getSupportActionBar().setTitle(R.string.app_name);
         }
         
-        list_view=findViewById(R.id.game_list);
-        list_view.setOnItemClickListener(item_click_l);
-        list_view.setEmptyView(findViewById(R.id.game_list_is_empty));
+        game_list=findViewById(R.id.game_list);
+        game_row_scroll=findViewById(R.id.game_row_scroll);
+        apply_orientation();
+        game_list.setOnItemClickListener(item_click_l);
 
-        registerForContextMenu(list_view);
+        swipe_refresh=findViewById(R.id.swipe_refresh);
+        swipe_refresh.setOnRefreshListener(new SwipeRefreshLayout.OnRefreshListener() {
+            @Override
+            public void onRefresh() {
+                refresh_and_show_game_list(true);
+            }
+        });
+        //swipe_refresh 的直接子 View 是包着两套列表的 FrameLayout，
+        //canChildScrollUp 默认判定恒为 false，须委托给网格自身：竖屏滚到非顶部时下拉=向上滚动，仅顶部触发刷新
+        swipe_refresh.setOnChildScrollUpCallback(new SwipeRefreshLayout.OnChildScrollUpCallback() {
+            @Override
+            public boolean canChildScrollUp(SwipeRefreshLayout parent, View child) {
+                if(game_list.getVisibility()!=View.VISIBLE)
+                    return false;
+                return ViewCompat.canScrollVertically(game_list,-1);
+            }
+        });
+
+        registerForContextMenu(game_list);
         //refresh_game_list();
         show_game_list();
         /*if(!new File(Application.get_app_data_dir(),"xenia-canary.config.toml").exists()) return;
@@ -242,6 +266,25 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
         }
     }
 
+    private void apply_orientation(){
+        boolean landscape=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
+        //竖屏：双列网格；横屏：单行横向滑动
+        game_list.setVisibility(landscape?View.GONE:View.VISIBLE);
+        game_row_scroll.setVisibility(landscape?View.VISIBLE:View.GONE);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        //android:configChanges 声明了 orientation，旋转不重建 Activity，这里手动切换列表形态并重建 item
+        if(game_list!=null){
+            apply_orientation();
+            populate_game_row();
+            if(adapter!=null)
+                adapter.notifyDataSetChanged();
+        }
+    }
+
     @Override
     public boolean onCreateOptionsMenu(Menu menu){
         super.onCreateOptionsMenu(menu);
@@ -261,8 +304,8 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
         Toolbar toolbar = findViewById(R.id.toolbar);
 
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            ListView listView = findViewById(R.id.game_list);
-            if (listView != null && listView.getSelectedItemPosition() <= 0) {
+            GridView gridView = findViewById(R.id.game_list);
+            if (gridView != null && gridView.getSelectedItemPosition() <= 0) {
                 if (toolbar != null && toolbar.getChildCount() > 0) {
                     View lastChild = toolbar.getChildAt(toolbar.getChildCount() - 1);
                     if (lastChild instanceof ViewGroup) {
@@ -280,10 +323,10 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
             if (toolbar != null && toolbar.hasFocus()) {
-                ListView listView = findViewById(R.id.game_list);
-                if (listView != null) {
-                    listView.requestFocus();
-                    listView.setSelection(0);
+                GridView gridView = findViewById(R.id.game_list);
+                if (gridView != null) {
+                    gridView.requestFocus();
+                    gridView.setSelection(0);
                     return true;
                 }
             }
@@ -391,7 +434,7 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
 
         int item_id=item.getItemId();
         if(item_id==R.id.menu_refresh_list){
-            refresh_and_show_game_list();
+            refresh_and_show_game_list(false);
             return true;
         }
         else if(item_id==R.id.menu_key_mappers){
@@ -434,7 +477,7 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
 
         if(requestCode == REQUEST_SELECT_GAME_DIR){
             save_pref_game_dir(this,uri);
-            refresh_and_show_game_list();
+            refresh_and_show_game_list(false);
             return;
         }
     }
@@ -444,14 +487,26 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
         activity.startActivityForResult(intent, REQUEST_SELECT_GAME_DIR);
     }
     GameMetaInfoAdapter adapter=null;
-    private void refresh_and_show_game_list(){
+    private void refresh_and_show_game_list(boolean silent){
+
+        if(progress_task!=null)
+            return;
 
         (progress_task=new ProgressTask( this)
                 .set_progress_message(getString( R.string.game_list_loading))
+                .set_silent(silent)
+                .set_failed_task(new ProgressTask.UI_Task() {
+                    @Override
+                    public void run() {
+                        swipe_refresh.setRefreshing(false);
+                        progress_task=null;
+                    }
+                })
                 .set_done_task(new ProgressTask.UI_Task() {
                     @Override
                     public void run() {
                         show_game_list();
+                        swipe_refresh.setRefreshing(false);
                         progress_task=null;
                     }
                 }))
@@ -463,7 +518,7 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
                         File json_file=get_game_list_file();
                         if(json_file.exists())
                             json_file.delete();
-                        GameMetaInfoAdapter.save_game_list_to_json_file(json_file,GameMetaInfoAdapter.refresh_game_list(MainActivity.this));
+                        GameMetaInfoAdapter.save_game_list_to_json_file(json_file,metas);
                         task.task_handler.sendEmptyMessage(ProgressTask.TASK_DONE);
                     }
                 });
@@ -475,10 +530,34 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
         try{
             ArrayList<Emulator.GameInfo> metas=GameMetaInfoAdapter.load_game_list_from_json_file(get_game_list_file());
             adapter=new GameMetaInfoAdapter(this,metas);
-            ((ListView)findViewById(R.id.game_list)).setAdapter(adapter);
+            game_list.setAdapter(adapter);
+            populate_game_row();
+            findViewById(R.id.game_list_is_empty).setVisibility(metas.isEmpty()?View.VISIBLE:View.GONE);
         }
         catch(Exception e){
-            refresh_and_show_game_list();
+            refresh_and_show_game_list(false);
+        }
+    }
+
+    //横屏单行：复用 GameMetaInfoAdapter 构建横向卡片，点击/长按菜单与网格一致
+    private void populate_game_row(){
+        LinearLayout row=findViewById(R.id.game_row);
+        row.removeAllViews();
+        if(adapter==null)
+            return;
+        for(int i=0;i<adapter.getCount();i++){
+            final int position=i;
+            View v=adapter.getView(i,null,row);
+            if(v instanceof GameRowItem)
+                ((GameRowItem)v).set_menu_position(i);
+            registerForContextMenu(v);
+            v.setOnClickListener(new View.OnClickListener(){
+                @Override
+                public void onClick(View v){
+                    start_game(adapter.getMetaInfo(position));
+                }
+            });
+            row.addView(v);
         }
     }
 
@@ -737,8 +816,13 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
         @Override
         public View getView(int pos,View curView,ViewGroup p3){
 
+            //竖屏/横屏两套 game_item 布局，旋转后回收的旧视图布局不符时重新加载
+            boolean landscape=context_.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
+            if(curView!=null&&!Boolean.valueOf(landscape).equals(curView.getTag()))
+                curView=null;
             if(curView==null){
                 curView=getLayoutInflater().inflate(R.layout.game_item,null);
+                curView.setTag(landscape);
             }
 
             Emulator.GameInfo mi=metas.get(pos);

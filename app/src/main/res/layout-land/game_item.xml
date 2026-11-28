@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 横屏：单行横向滑动的卡片 -->
+<aenu.ax360e.GameRowItem
+	xmlns:android="http://schemas.android.com/apk/res/android"
+	android:layout_width="170dip"
+	android:layout_height="wrap_content"
+	android:orientation="vertical"
+	android:gravity="center_horizontal"
+	android:padding="8dip"
+	android:background="?attr/selectableItemBackground">
+
+	<ImageView
+		android:id="@+id/game_icon"
+		android:layout_width="match_parent"
+		android:layout_height="96dip"
+		android:scaleType="fitCenter"/>
+
+	<TextView
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="6dip"
+		android:id="@+id/game_name"
+		android:gravity="center"
+		android:singleLine="true"
+		android:ellipsize="end"
+		android:textAppearance="?android:attr/textAppearanceSmall"/>
+
+</aenu.ax360e.GameRowItem>

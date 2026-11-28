@@ -30,6 +30,7 @@ public class ProgressTask {
     Context context;
     private Thread task_thread;
     String progress_message;
+    boolean show_dialog=true;
 
     UI_Task failed_task;
     UI_Task done_task;
@@ -82,6 +83,10 @@ public class ProgressTask {
             progress_message=message.toString();
             return this;
         }
+        public ProgressTask set_silent(boolean silent){
+            show_dialog=!silent;
+            return this;
+        }
         public ProgressTask set_failed_task(UI_Task  task){
             failed_task=task;
             return this;
@@ -105,8 +110,10 @@ public class ProgressTask {
         }
 
         void call(Task task){
-            progress_dialog=create_progress_dialog(context, progress_message);
-            progress_dialog.show();
+            if(show_dialog){
+                progress_dialog=create_progress_dialog(context, progress_message);
+                progress_dialog.show();
+            }
             task_thread=new Thread(new Runnable() {
                 @Override
                 public void run() {
