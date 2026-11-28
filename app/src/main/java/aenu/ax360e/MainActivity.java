@@ -365,6 +365,15 @@ AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
     static void open_file_manager(Activity activity)
     {
         try{
+            Intent it=new Intent(Intent.ACTION_VIEW);
+            it.addCategory(Intent.CATEGORY_DEFAULT);
+            it.setType("vnd.android.document/root");
+            activity.startActivity(it);
+            return;
+        }
+        catch(Exception e){
+        }
+        try{
             activity.startActivity(get_file_manager_intent("com.android.documentsui"));
             return;
         }
