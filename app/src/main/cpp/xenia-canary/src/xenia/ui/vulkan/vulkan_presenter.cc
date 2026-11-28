@@ -222,6 +222,12 @@ Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
 }
 
 Surface::TypeFlags VulkanPresenter::GetSupportedSurfaceTypes() const {
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (vulkan_device_->extensions().ext_ANDROID_native_buffer) {
+    // 无WSI的驱动:经VK_ANDROID_native_buffer直接对ANativeWindow呈现
+    return Surface::kTypeFlag_AndroidNativeWindow;
+  }
+#endif
   if (!vulkan_device_->extensions().ext_KHR_swapchain) {
     return 0;
   }
@@ -527,6 +533,13 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
 
   VkFormat new_swapchain_format;
 
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  // 驱动无VK_KHR_swapchain(如Mesa系的mali-panvk):不经VkSurface/WSI交换链,
+  // 经VK_ANDROID_native_buffer直接对ANativeWindow呈现
+  const bool use_native_buffer =
+      vulkan_device_->extensions().ext_ANDROID_native_buffer;
+#endif
+
   // ConnectOrReconnectToSurfaceFromUIThread may be called only for the
   // ui::Surface of the current swapchain or when the old swapchain and
   // VkSurface have, if the ui::Surface is the same, try using the existing
@@ -535,7 +548,12 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
   // The retirement or destruction of the swapchain here will also cause
   // awaiting completion of the usage of the swapchain and the surface on the
   // GPU.
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (!use_native_buffer &&
+      paint_context_.vulkan_surface != VK_NULL_HANDLE) {
+#else
   if (paint_context_.vulkan_surface != VK_NULL_HANDLE) {
+#endif
     VkSwapchainKHR old_swapchain =
         paint_context_.PrepareForSwapchainRetirement();
     bool surface_unusable;
@@ -569,6 +587,33 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
           "unsupported Xenia surface type");
       return SurfacePaintConnectResult::kFailureSurfaceUnusable;
     }
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+    if (use_native_buffer) {
+      // Mesa ICD等无WSI的驱动:经VK_ANDROID_native_buffer直接对ANativeWindow呈现。
+      // 无法像WSI那样从旧交换链平滑过渡(尺寸变化/连接过期):退休旧的再重建
+      paint_context_.DestroySwapchainAndVulkanSurface();
+      assert_true(surface_type == Surface::kTypeIndex_AndroidNativeWindow);
+      // 与WSI交换链一样,不超过设备的最大帧缓冲尺寸
+      const VkExtent2D max_framebuffer_extent =
+          util::GetMax2DFramebufferExtent(vulkan_device_->properties());
+      paint_context_.native_buffer_swapchain = NativeBufferSwapchain::Create(
+          vulkan_device_->device(), ifn.vkGetDeviceProcAddr,
+          static_cast<const AndroidNativeWindowSurface&>(new_surface).window(),
+          std::min(new_surface_width, max_framebuffer_extent.width),
+          std::min(new_surface_height, max_framebuffer_extent.height));
+      if (!paint_context_.native_buffer_swapchain) {
+        return SurfacePaintConnectResult::kFailure;
+      }
+      // 上屏用图形队列;BufferQueue按显示刷新率归还缓冲,与FIFO等效
+      paint_context_.present_queue_family =
+          vulkan_device_->queue_family_graphics_compute();
+      paint_context_.swapchain_extent =
+          paint_context_.native_buffer_swapchain->extent();
+      paint_context_.swapchain_is_fifo = true;
+      new_swapchain_format = NativeBufferSwapchain::kImageFormat;
+    } else
+#endif
+    {
     VkResult vulkan_surface_create_result = VK_ERROR_UNKNOWN;
     switch (surface_type) {
 #if XE_PLATFORM_ANDROID||XE_PLATFORM_AX360E
@@ -643,6 +688,7 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
       return surface_unusable
                  ? SurfacePaintConnectResult::kFailureSurfaceUnusable
                  : SurfacePaintConnectResult::kFailure;
+    }
     }
     // Successfully attached (at least for now).
   }
@@ -733,6 +779,17 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
 
   // Get the swapchain images.
   paint_context_.swapchain_images.clear();
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (paint_context_.native_buffer_swapchain) {
+    paint_context_.swapchain_images =
+        paint_context_.native_buffer_swapchain->images();
+    if (paint_context_.swapchain_images.empty()) {
+      paint_context_.DestroySwapchainAndVulkanSurface();
+      return SurfacePaintConnectResult::kFailure;
+    }
+  } else
+#endif
+  {
   VkResult swapchain_images_get_result;
   for (;;) {
     uint32_t swapchain_image_count =
@@ -760,17 +817,32 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
     paint_context_.DestroySwapchainAndVulkanSurface();
     return SurfacePaintConnectResult::kFailure;
   }
+  }
 
-  // Create the image views and the framebuffers.
+  // Create the image views, the framebuffers and the present semaphores.
   assert_true(paint_context_.swapchain_framebuffers.empty());
+  assert_true(paint_context_.swapchain_image_present_semaphores.empty());
   paint_context_.swapchain_framebuffers.reserve(
       paint_context_.swapchain_images.size());
+  if (!CreateSwapchainImageObjects()) {
+    paint_context_.DestroySwapchainAndVulkanSurface();
+    return SurfacePaintConnectResult::kFailure;
+  }
+
+  is_vsync_implicit_out = paint_context_.swapchain_is_fifo;
+  return SurfacePaintConnectResult::kSuccess;
+}
+
+bool VulkanPresenter::CreateSwapchainImageObjects() {
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+
   VkImageViewCreateInfo image_view_create_info;
   image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
   image_view_create_info.pNext = nullptr;
   image_view_create_info.flags = 0;
   image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  image_view_create_info.format = new_swapchain_format;
+  image_view_create_info.format = paint_context_.swapchain_render_pass_format;
   image_view_create_info.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
   image_view_create_info.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
   image_view_create_info.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
@@ -781,61 +853,57 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
   image_view_create_info.subresourceRange.levelCount = 1;
   image_view_create_info.subresourceRange.baseArrayLayer = 0;
   image_view_create_info.subresourceRange.layerCount = 1;
-  VkImageView image_view;
   VkFramebufferCreateInfo framebuffer_create_info;
   framebuffer_create_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
   framebuffer_create_info.pNext = nullptr;
   framebuffer_create_info.flags = 0;
   framebuffer_create_info.renderPass = paint_context_.swapchain_render_pass;
   framebuffer_create_info.attachmentCount = 1;
-  framebuffer_create_info.pAttachments = &image_view;
   framebuffer_create_info.width = paint_context_.swapchain_extent.width;
   framebuffer_create_info.height = paint_context_.swapchain_extent.height;
   framebuffer_create_info.layers = 1;
-  for (VkImage image : paint_context_.swapchain_images) {
-    image_view_create_info.image = image;
+  // Per-swapchain-image present semaphores to avoid
+  // VUID-vkQueueSubmit-pSignalSemaphores-00067 (semaphore reuse before the
+  // previous present completes).
+  VkSemaphoreCreateInfo present_semaphore_create_info;
+  present_semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+  present_semaphore_create_info.pNext = nullptr;
+  present_semaphore_create_info.flags = 0;
+
+  while (paint_context_.swapchain_framebuffers.size() <
+         paint_context_.swapchain_images.size()) {
+    image_view_create_info.image =
+        paint_context_.swapchain_images
+            [paint_context_.swapchain_framebuffers.size()];
+    VkImageView image_view;
     if (dfn.vkCreateImageView(device, &image_view_create_info, nullptr,
                               &image_view) != VK_SUCCESS) {
       XELOGE("VulkanPresenter: Failed to create a swapchain image view");
-      paint_context_.DestroySwapchainAndVulkanSurface();
-      return SurfacePaintConnectResult::kFailure;
+      return false;
     }
+    framebuffer_create_info.pAttachments = &image_view;
     VkFramebuffer framebuffer;
     if (dfn.vkCreateFramebuffer(device, &framebuffer_create_info, nullptr,
                                 &framebuffer) != VK_SUCCESS) {
       XELOGE("VulkanPresenter: Failed to create a swapchain framebuffer");
       dfn.vkDestroyImageView(device, image_view, nullptr);
-      paint_context_.DestroySwapchainAndVulkanSurface();
-      return SurfacePaintConnectResult::kFailure;
+      return false;
     }
-    paint_context_.swapchain_framebuffers.emplace_back(image_view, framebuffer);
-  }
-
-  // Create per-swapchain-image present semaphores to avoid
-  // VUID-vkQueueSubmit-pSignalSemaphores-00067 (semaphore reuse before the
-  // previous present completes).
-  paint_context_.swapchain_image_present_semaphores.reserve(
-      paint_context_.swapchain_images.size());
-  VkSemaphoreCreateInfo present_semaphore_create_info;
-  present_semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-  present_semaphore_create_info.pNext = nullptr;
-  present_semaphore_create_info.flags = 0;
-  for (size_t i = 0; i < paint_context_.swapchain_images.size(); ++i) {
     VkSemaphore present_semaphore;
     if (dfn.vkCreateSemaphore(device, &present_semaphore_create_info, nullptr,
                               &present_semaphore) != VK_SUCCESS) {
       XELOGE(
           "VulkanPresenter: Failed to create a per-swapchain-image present "
           "semaphore");
-      paint_context_.DestroySwapchainAndVulkanSurface();
-      return SurfacePaintConnectResult::kFailure;
+      dfn.vkDestroyFramebuffer(device, framebuffer, nullptr);
+      dfn.vkDestroyImageView(device, image_view, nullptr);
+      return false;
     }
+    paint_context_.swapchain_framebuffers.emplace_back(image_view, framebuffer);
     paint_context_.swapchain_image_present_semaphores.push_back(
         present_semaphore);
   }
-
-  is_vsync_implicit_out = paint_context_.swapchain_is_fifo;
-  return SurfacePaintConnectResult::kSuccess;
+  return true;
 }
 
 void VulkanPresenter::DisconnectPaintingFromSurfaceFromUIThreadImpl() {
@@ -1276,6 +1344,12 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
 }
 
 VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (native_buffer_swapchain) {
+    // 等待使用交换链图像及其信号量的提交完成
+    completion_timeline.AwaitAllSubmissions();
+  }
+#endif
   if (swapchain != VK_NULL_HANDLE) {
     completion_timeline.AwaitAllSubmissions();
     // Also wait for the presentation queue since vkQueuePresentKHR doesn't
@@ -1300,6 +1374,10 @@ VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
   swapchain_images.clear();
   swapchain_extent.width = 0;
   swapchain_extent.height = 0;
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  // 图像的视图/帧缓冲已销毁且GPU已完成,可以释放交换链(连同其VkImage与窗口缓冲)
+  native_buffer_swapchain.reset();
+#endif
   // The old swapchain must be destroyed externally.
   VkSwapchainKHR old_swapchain = swapchain;
   swapchain = nullptr;
@@ -1448,9 +1526,29 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
   }
 
   uint32_t swapchain_image_index;
-  VkResult acquire_result = dfn.vkAcquireNextImageKHR(
-      device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
-      VK_NULL_HANDLE, &swapchain_image_index);
+  VkResult acquire_result;
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (paint_context_.native_buffer_swapchain) {
+    acquire_result = paint_context_.native_buffer_swapchain->AcquireNextImage(
+        acquire_semaphore, swapchain_image_index);
+    // BufferQueue扩容会引入新图像:同步图像集合并为其补建视图/帧缓冲/呈现信号量。
+    // (命令缓冲已在录制中:重置命令池可从录制状态恢复,此时返回是安全的)
+    const std::vector<VkImage>& native_buffer_images =
+        paint_context_.native_buffer_swapchain->images();
+    if (native_buffer_images.size() >
+        paint_context_.swapchain_images.size()) {
+      paint_context_.swapchain_images = native_buffer_images;
+      if (!CreateSwapchainImageObjects()) {
+        return PaintResult::kNotPresentedConnectionOutdated;
+      }
+    }
+  } else
+#endif
+  {
+    acquire_result = dfn.vkAcquireNextImageKHR(
+        device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
+        VK_NULL_HANDLE, &swapchain_image_index);
+  }
   switch (acquire_result) {
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
@@ -2115,8 +2213,16 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
   {
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
-    present_result =
-        dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+    if (paint_context_.native_buffer_swapchain) {
+      present_result = paint_context_.native_buffer_swapchain->Present(
+          queue_acquisition.queue(), present_semaphore, swapchain_image_index);
+    } else
+#endif
+    {
+      present_result =
+          dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
+    }
   }
   switch (present_result) {
     case VK_SUCCESS:

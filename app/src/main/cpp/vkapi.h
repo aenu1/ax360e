@@ -14,7 +14,19 @@
 #include "vksym.h"
 #undef VKFN
 
-void vk_load(const char* lib_path,bool is_adreno_custom=false);
+// 加载vulkan驱动库,加载方式(含失败兜底)见vkapi.cpp。
+// 加载失败时符号表为空,调用方须经vkapi_loaded()判断
+void vk_load(const char* lib_path,bool is_custom=false);
+
+// 是否已成功加载到可用的驱动库
+bool vkapi_loaded();
+
+// Mesa ICD模式下:实例创建后调用,补全实例级符号
+void vkapi_bind_instance(VkInstance instance);
+
+// Mesa ICD模式下:设备创建后调用,补全设备级符号
+void vkapi_bind_device(VkDevice device);
+
 void vk_unload();
 
 #endif //APS3E_VKAPI_H

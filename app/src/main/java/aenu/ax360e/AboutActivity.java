@@ -133,7 +133,9 @@ public class AboutActivity extends AppCompatActivity {
             }
         });
 
-        text.setText(Emulator.get.simple_device_info());
+        text.setText(Emulator.get.simple_device_info(
+                Application.get_global_config_file().getAbsolutePath(),
+                getApplicationInfo().nativeLibraryDir));
         text.setTextIsSelectable(true);
         text.setLongClickable(true);
     }

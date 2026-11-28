@@ -107,6 +107,13 @@ class VulkanInstance {
 
   VkInstance instance() const { return instance_; }
 
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  // 以Mesa系ICD方式加载的自定义驱动(mali-panvk等:直接dlopen并经
+  // vk_icdGetInstanceProcAddr引导,不经adrenotools)。此类驱动不提供Android WSI
+  // (VK_KHR_surface/android_surface),呈现改走VK_ANDROID_native_buffer。
+  bool is_mesa_icd() const { return is_mesa_icd_; }
+#endif
+
   void EnumeratePhysicalDevices(
       std::vector<VkPhysicalDevice>& physical_devices_out) const;
 
@@ -126,6 +133,10 @@ class VulkanInstance {
   uint32_t api_version_ = VK_MAKE_API_VERSION(0, 1, 0, 0);
 
   Extensions extensions_;
+
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  bool is_mesa_icd_ = false;
+#endif
 
   VkInstance instance_ = nullptr;
 

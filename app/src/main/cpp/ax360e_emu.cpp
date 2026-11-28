@@ -125,6 +125,17 @@ namespace ae {
 
     bool paint_gate(){ return g_paint_gated.load(std::memory_order_acquire); }
 
+    // 门闩期间被丢弃的绘制请求,解除门闩后要补一次。
+    // xenia的Presenter用"已请求"标志(ui_thread_paint_requested_)给绘制请求去重,请求被门闩
+    // 吞掉后该标志一直为真,之后所有绘制请求都会被它挡住:表面回来后交换链建好了、游戏也在跑,
+    // 却再也不出帧(黑屏)。只在按请求由UI线程绘制的路径上发生(等效FIFO的呈现);
+    // guest输出线程直接呈现的路径不依赖该标志。
+    static std::atomic<bool> g_paint_dropped_while_gated{false};
+
+    void note_paint_dropped(){ g_paint_dropped_while_gated.store(true,std::memory_order_release); }
+
+    bool take_paint_dropped(){ return g_paint_dropped_while_gated.exchange(false,std::memory_order_acq_rel); }
+
     // Serializes surface attach/detach against the DEFERRED teardown: the
     // deferred thread must never retire/park a surface that was re-attached
     // in the meantime (it would kill the freshly rebuilt swapchain).
@@ -265,6 +276,9 @@ void AndroidWindowedAppContext::main_loop(){
                 AndroidWindow* win=static_cast<AndroidWindow*>(app->emu_window->window());
                 win->Paint();
             }
+            else{
+                ae::note_paint_dropped();
+            }
         }
         else if(item.type==EVENT_SURFACE_CHANGED){
             EmulatorApp* app=static_cast<EmulatorApp*>(ae::g_windowed_app.get());
@@ -324,7 +338,10 @@ void AndroidWindow::RequestPaintImpl() {
     // Paint gate: while the window is being torn down (or absent),
     // drop the requests - presenting into a released ANativeWindow wedges
     // the xenia UI thread inside the Vulkan driver forever.
-    if (ae::paint_gate()) return;
+    if (ae::paint_gate()) {
+        ae::note_paint_dropped();
+        return;
+    }
     XELOGI("Requesting Android window paint...");
     static_cast<AndroidWindowedAppContext&>(app_context()).request_paint();
 }
@@ -353,6 +370,12 @@ void AndroidWindow::UpdateSurface(){
     }
     OnSurfaceChanged(true);
     XELOGI("AndroidWindow::UpdateSurface: applied");
+
+    // 表面已重新接上:把门闩期间丢弃的绘制请求补上(见note_paint_dropped)。
+    // 直接进UI线程事件队列,不走Presenter的去重标志——正是那个标志卡住了
+    if (ae::take_paint_dropped()) {
+        static_cast<AndroidWindowedAppContext&>(app_context()).request_paint();
+    }
 }
 
 void AndroidWindow::Paint(){

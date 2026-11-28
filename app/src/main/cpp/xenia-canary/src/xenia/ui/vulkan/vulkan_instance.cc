@@ -29,6 +29,8 @@
 #if XE_PLATFORM_AX360E||XE_PLATFORM_ANDROID
 #include "../libadrenotools/include/adrenotools/priv.h"
 #include "../libadrenotools/include/adrenotools/driver.h"
+// app层的自定义驱动加载辅助(Mesa ICD识别/依赖预载),编在emu目标里
+#include "../xe_vk_mesa_icd.h"
 extern std::string g_native_lib_dir;
 
 DEFINE_string(vulkan_lib_path, "", "Custom Driver Library Path", "Vulkan");
@@ -69,6 +71,31 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
 #endif
 #if XE_PLATFORM_ANDROID||XE_PLATFORM_AX360E
     std::string custom_lib_path=cvars::vulkan_lib_path;
+    // 配置可能被误存成目录:递归解析出其中的驱动.so
+    {
+        std::error_code ec;
+        if(!custom_lib_path.empty()&&std::filesystem::is_directory(custom_lib_path,ec))
+            custom_lib_path=xe::vk_mesa::ResolveDriverLibPath(custom_lib_path);
+    }
+
+    if(!custom_lib_path.empty()&&xe::vk_mesa::IsMesaIcdName(custom_lib_path)&&std::filesystem::exists(custom_lib_path)){
+        // mali(panvk)等Mesa ICD:直接dlopen并经vk_icdGetInstanceProcAddr引导。
+        // 不走adrenotools:部分设备(如MTK)的系统libvulkan用legacy方式取驱动入口,
+        // 而Mesa驱动只导出vk_icd*系列,adrenotools包装下vkCreateInstance会跳空指针。
+        // 加载失败则退回系统libvulkan.so
+        void* icd_gipa=nullptr;
+        vulkan_instance->loader_=xe::vk_mesa::OpenMesaIcd(custom_lib_path,&icd_gipa);
+        if(vulkan_instance->loader_){
+            vulkan_instance->is_mesa_icd_=true;
+            ifn.vkGetInstanceProcAddr=reinterpret_cast<PFN_vkGetInstanceProcAddr>(icd_gipa);
+            XELOGI("Loaded Mesa ICD custom driver: {}",custom_lib_path);
+        }
+        else{
+            XELOGE("Failed to load Mesa ICD custom driver: {}, falling back to libvulkan.so",custom_lib_path);
+            vulkan_instance->loader_=dlopen(loader_library_name,RTLD_NOW|RTLD_LOCAL);
+        }
+    }
+    else
     if(!custom_lib_path.empty()&&std::filesystem::exists(custom_lib_path)){
 
         std::string hook_dir=g_native_lib_dir+'/';
@@ -114,8 +141,18 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
 #else
 #error No Vulkan loader library loading provided for the target platform.
 #endif
-  XE_VULKAN_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
-  XE_VULKAN_LOAD_LOADER_FUNCTION(vkDestroyInstance);
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (vulkan_instance->is_mesa_icd()) {
+    // Mesa ICD:vkGetInstanceProcAddr已就位(=vk_icdGetInstanceProcAddr)。
+    // vkDestroyInstance等实例级符号只能经实例解析(gipa(NULL,...)返回空),
+    // 在实例创建后补全
+    functions_loaded &= ifn.vkGetInstanceProcAddr != nullptr;
+  } else
+#endif
+  {
+    XE_VULKAN_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
+    XE_VULKAN_LOAD_LOADER_FUNCTION(vkDestroyInstance);
+  }
 #undef XE_VULKAN_LOAD_LOADER_FUNCTION
   if (!functions_loaded) {
     XELOGE("Failed to get Vulkan loader function pointers");
@@ -432,6 +469,18 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
     return nullptr;
   }
 
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (vulkan_instance->is_mesa_icd()) {
+    // Mesa ICD没有loader模块级的vkDestroyInstance:经实例解析
+    ifn.vkDestroyInstance = PFN_vkDestroyInstance(ifn.vkGetInstanceProcAddr(
+        vulkan_instance->instance_, "vkDestroyInstance"));
+    if (!ifn.vkDestroyInstance) {
+      XELOGE("Failed to get vkDestroyInstance from the Mesa ICD instance");
+      return nullptr;
+    }
+  }
+#endif
+
   // Load instance functions.
 
 #define XE_UI_VULKAN_FUNCTION(name)                                     \
@@ -495,8 +544,15 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
 
   // Check whether a surface can be created.
 
-  if (with_surface && !VulkanPresenter::GetSurfaceTypesSupportedByInstance(
-                          vulkan_instance->extensions_)) {
+  if (with_surface &&
+      !VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+          vulkan_instance->extensions_)
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+      // Mesa ICD无Android WSI:呈现改走VK_ANDROID_native_buffer,
+      // 创建设备时再校验驱动是否支持
+      && !vulkan_instance->is_mesa_icd()
+#endif
+  ) {
     XELOGE("The Vulkan instance doesn't support surface types used by Xenia");
     return nullptr;
   }

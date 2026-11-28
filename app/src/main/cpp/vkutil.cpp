@@ -11,6 +11,11 @@
 #define LOGI(...)  __android_log_print(ANDROID_LOG_INFO,LOG_TAG,__VA_ARGS__)
  #define LOGE(...)  __android_log_print(ANDROID_LOG_ERROR,LOG_TAG,__VA_ARGS__)
 std::optional<VkInstance> vk_create_instance(const char * name) {
+        // 驱动库没加载成功(符号表为空):不能调空指针
+        if (!vkCreateInstance_) {
+            LOGE("vkCreateInstance unavailable");
+            return std::nullopt;
+        }
         VkApplicationInfo appinfo = {};
         appinfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
         appinfo.pNext = nullptr;
@@ -28,21 +33,25 @@ std::optional<VkInstance> vk_create_instance(const char * name) {
         if (vkCreateInstance_(&inst_create_info, nullptr, &inst)!= VK_SUCCESS) {
             return std::nullopt;
         }
+        vkapi_bind_instance(inst);  // Mesa ICD驱动:补全实例级符号
         return inst;
 }
 
 void vk_destroy_instance(VkInstance inst) {
-    vkDestroyInstance_(inst, nullptr);
+    if (vkDestroyInstance_)
+        vkDestroyInstance_(inst, nullptr);
 }
 
 int vk_get_physical_device_count(VkInstance inst){
-    uint32_t count;
+    if (!vkEnumeratePhysicalDevices_)
+        return 0;
+    uint32_t count = 0;
     vkEnumeratePhysicalDevices_(inst, &count, nullptr);
     return count;
 }
 std::optional<VkPhysicalDevice> vk_get_physical_device(VkInstance inst, int index){
     uint32_t count = vk_get_physical_device_count(inst);
-     if (count == 0)
+     if (count == 0 || index < 0 || uint32_t(index) >= count)
         return std::nullopt;
      std ::vector<VkPhysicalDevice> devices(count);
      vkEnumeratePhysicalDevices_(inst, &count, devices.data());
@@ -50,8 +59,9 @@ std::optional<VkPhysicalDevice> vk_get_physical_device(VkInstance inst, int inde
 }
 
  VkPhysicalDeviceProperties vk_get_physical_device_properties(VkPhysicalDevice dev){
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties_(dev, &props);
+    VkPhysicalDeviceProperties props = {};
+    if (vkGetPhysicalDeviceProperties_)
+        vkGetPhysicalDeviceProperties_(dev, &props);
     return props;
 }
 
@@ -60,7 +70,9 @@ VkPhysicalDeviceLimits vk_get_physical_device_limits(VkPhysicalDevice dev){
 }
 
 std::vector<VkExtensionProperties> vk_get_physical_device_extension_properties(VkPhysicalDevice dev){
-    uint32_t count;
+    if (!vkEnumerateDeviceExtensionProperties_)
+        return {};
+    uint32_t count = 0;
     vkEnumerateDeviceExtensionProperties_(dev, nullptr, &count, nullptr);
     std::vector<VkExtensionProperties> props(count);
     vkEnumerateDeviceExtensionProperties_(dev, nullptr, &count, props.data());
@@ -71,19 +83,27 @@ std::vector<VkExtensionProperties> vk_get_physical_device_extension_properties(V
 }
 
 int vk_get_queue_family_properties_count(VkPhysicalDevice dev) {
-    uint32_t count;
+    if (!vkGetPhysicalDeviceQueueFamilyProperties_)
+        return 0;
+    uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties_(dev, &count, nullptr);
     return count;
 }
 
 VkQueueFamilyProperties vk_get_queue_family_properties(VkPhysicalDevice dev,int index) {
     uint32_t count= vk_get_queue_family_properties_count( dev);
+    if (count == 0 || index < 0 || uint32_t(index) >= count)
+        return {};
     std::vector<VkQueueFamilyProperties> props(count);
     vkGetPhysicalDeviceQueueFamilyProperties_(dev, &count, props.data());
     return props[index];
 }
 
 std::optional<VkDevice> vk_create_device(VkPhysicalDevice pdev,uint32_t queueFamilyIndex,VkQueueFamilyProperties  props) {
+    if (!vkCreateDevice_) {
+        LOGE("vkCreateDevice unavailable");
+        return std::nullopt;
+    }
     float  queue_priority = 0.0f;
     VkDeviceQueueCreateInfo queue_create_info = {
             .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -108,13 +128,16 @@ std::optional<VkDevice> vk_create_device(VkPhysicalDevice pdev,uint32_t queueFam
     };
     VkDevice dev;
     if(vkCreateDevice_(pdev, &device_create_info, nullptr, &dev) != VK_SUCCESS){
+         LOGE( "create device failed");
          return std::nullopt;
     }
+    vkapi_bind_device(dev);  // Mesa ICD驱动:补全设备级符号
     return dev;
 }
 
 void vk_destroy_device(VkDevice dev) {
-    vkDestroyDevice_(dev, nullptr);
+    if (vkDestroyDevice_)
+        vkDestroyDevice_(dev, nullptr);
 }
 
 std::optional<VkDescriptorSetLayout> vk_create_descriptor_set_layout(VkDevice dev,const std::vector<VkDescriptorSetLayoutBinding>& binds) {

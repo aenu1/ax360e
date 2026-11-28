@@ -224,6 +224,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 #undef XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION
 
   std::vector<const char*> enabled_extensions;
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  // Mesa ICD等无VK_KHR_swapchain的驱动改用VK_ANDROID_native_buffer呈现,
+  // 连同其依赖的外部同步fd扩展(acquire/release经sync fd传递fence)一并启用
+  bool ext_ANDROID_native_buffer_supported = false;
+  bool ext_KHR_external_semaphore_fd_supported = false;
+  bool ext_KHR_external_fence_fd_supported = false;
+#endif
   {
     uint32_t supported_extension_count = 0;
     const VkResult get_supported_extension_count_result =
@@ -248,6 +255,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       assert_true(supported_extension_count == supported_extensions.size());
       for (const VkExtensionProperties& supported_extension :
            supported_extensions) {
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+        if (with_swapchain) {
+          if (std::strcmp(supported_extension.extensionName,
+                          "VK_ANDROID_native_buffer") == 0) {
+            ext_ANDROID_native_buffer_supported = true;
+          } else if (std::strcmp(supported_extension.extensionName,
+                                 "VK_KHR_external_semaphore_fd") == 0) {
+            ext_KHR_external_semaphore_fd_supported = true;
+          } else if (std::strcmp(supported_extension.extensionName,
+                                 "VK_KHR_external_fence_fd") == 0) {
+            ext_KHR_external_fence_fd_supported = true;
+          }
+        }
+#endif
         const auto requested_extension_it =
             requested_extensions.find(supported_extension.extensionName);
         if (requested_extension_it == requested_extensions.cend()) {
@@ -263,7 +284,28 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
-  if (with_swapchain && !device->extensions_.ext_KHR_swapchain) {
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+  if (with_swapchain && !device->extensions_.ext_KHR_swapchain &&
+      ext_ANDROID_native_buffer_supported && vulkan_instance->is_mesa_icd()) {
+    XELOGI("Vulkan device '{}': no VK_KHR_swapchain, presenting through "
+           "VK_ANDROID_native_buffer",
+           properties.deviceName);
+    enabled_extensions.emplace_back("VK_ANDROID_native_buffer");
+    device->extensions_.ext_ANDROID_native_buffer = true;
+    if (ext_KHR_external_semaphore_fd_supported) {
+      enabled_extensions.emplace_back("VK_KHR_external_semaphore_fd");
+    }
+    if (ext_KHR_external_fence_fd_supported) {
+      enabled_extensions.emplace_back("VK_KHR_external_fence_fd");
+    }
+  }
+#endif
+
+  if (with_swapchain && !device->extensions_.ext_KHR_swapchain
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+      && !device->extensions_.ext_ANDROID_native_buffer
+#endif
+  ) {
     XELOGW("Vulkan device '{}' doesn't support swapchains",
            properties.deviceName);
     return nullptr;

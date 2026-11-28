@@ -39,7 +39,8 @@ public class Emulator extends aenu.emulator.Emulator{
     public native void setup_context(Context ctx);
     public native void setup_document_file_tree(DocumentFile tree);
     public native void setup_launch_args(String[] args);
-    public native String simple_device_info();
+    //设备信息(GPU部分按config_path所示配置里选择的自定义驱动查询)
+    public native String simple_device_info(String config_path,String native_lib_dir);
     public native String generate_config_xml(String config_path);
     public static int nc_open_uri_fd(Context ctx,Uri uri) {
         try {

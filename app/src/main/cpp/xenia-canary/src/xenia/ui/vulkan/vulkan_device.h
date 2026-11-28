@@ -204,6 +204,11 @@ class VulkanDevice {
     // Has optional features not implied by this being true.
     bool ext_1_3_KHR_maintenance4 = false;       // #414
     bool ext_EXT_conditional_rendering = false;  // #82
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+    // VK_ANDROID_native_buffer(隐藏扩展):驱动无VK_KHR_swapchain时(如Mesa系的
+    // mali-panvk)的呈现路径,见NativeBufferSwapchain
+    bool ext_ANDROID_native_buffer = false;
+#endif
 #if XE_PLATFORM_WIN32
     // VK_EXT_full_screen_exclusive (#256, Windows only)
     bool ext_EXT_full_screen_exclusive = false;

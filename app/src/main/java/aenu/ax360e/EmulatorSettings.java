@@ -498,8 +498,10 @@ public class EmulatorSettings extends AppCompatActivity {
             setup_costom_driver_library_path(config.load_config_entry(Vulkan$vulkan_lib_path));
             if(!Emulator.get.support_custom_driver()){
                 findPreference(Vulkan$vulkan_lib_path).setEnabled(false);
+            }
+            //强制最大频率是adrenotools的功能,Mali等设备上无效
+            if(!Emulator.get.is_adreno_device()){
                 findPreference("Vulkan|adrenotools_force_max_clocks").setEnabled(false);
-                //return;
             }
         }
 
@@ -577,26 +579,7 @@ public class EmulatorSettings extends AppCompatActivity {
             String  items[]=new String[files.length+2];
             items[0]=getString(R.string._default);
             for(int i=0;i<files.length;i++){
-                if(files[i].isFile())
-                    items[i+1]=files[i].getName();
-                else{
-                    File[] sub_files=files[i].listFiles();
-                    if(sub_files.length==1)
-                        items[i+1]=files[i].getName()+"/"+sub_files[0].getName();
-                    else{
-                        File json_f=new File(files[i], "meta.json");
-                        if(json_f.exists()){
-                            try {
-                                JSONObject json = new JSONObject(Utils.read_file_as_str(json_f));
-                                items[i+1]=files[i].getName()+"/"+json.getString("libraryName");
-                            } catch (Exception e) {
-                                items[i+1]="";
-                            }
-                        }
-                        else
-                            items[i+1]="";
-                    }
-                }
+                items[i+1]=driver_item_name(files[i]);
             }
             items[files.length+1]=getString(R.string.driver_library_path_dialog_add_hint);
             create_list_dialog(getString(R.string.es_vulkan_vulkan_lib_path), items, new DialogInterface.OnClickListener() {
@@ -610,11 +593,52 @@ public class EmulatorSettings extends AppCompatActivity {
                     else if(which==files.length+1){
                         request_select_custom_driver_file();
                     }else{
-                        File f=new File(files[which-1].getParentFile(),items[which]);
+                        String item=items[which];
+                        // 条目为空表示该目录内没有可识别的驱动库:
+                        // 不能new File(parent,""),那会回退成父目录被存进配置
+                        if(item==null||item.isEmpty())
+                            return;
+                        File f=new File(files[which-1].getParentFile(),item);
                         setup_costom_driver_library_path(f.getAbsolutePath());
                     }
                 }
             });
+        }
+
+        // 驱动目录在列表中的显示名("目录名/驱动文件名");找不到驱动库文件时返回空串
+        // (列表项不能为null,否则对话框适配器崩)
+        String driver_item_name(File driver_entry){
+            if(driver_entry.isFile())
+                return driver_entry.getName();
+
+            File[] sub_files=driver_entry.listFiles();
+            if(sub_files==null||sub_files.length==0)
+                return "";
+            if(sub_files.length==1&&!sub_files[0].getName().equals("meta.json"))
+                return driver_entry.getName()+"/"+sub_files[0].getName();
+
+            File json_f=new File(driver_entry, "meta.json");
+            if(json_f.exists()){
+                try {
+                    JSONObject json = new JSONObject(Utils.read_file_as_str(json_f));
+                    return driver_entry.getName()+"/"+json.getString("libraryName");
+                } catch (Exception e) {
+                    // meta.json无效,继续按文件名挑
+                }
+            }
+
+            // 多文件且无(或无效的)meta.json,如手动放入的驱动目录:挑Vulkan驱动.so。
+            // 优先libvulkan*,其次Mesa系命名(mali-panvk的libvulkan_panfrost.so等)
+            String pick=null;
+            for(File sf:sub_files){
+                String n=sf.getName();
+                if(sf.isFile()&&n.endsWith(".so")&&n.startsWith("libvulkan")){pick=n;break;}
+            }
+            if(pick==null)for(File sf:sub_files){
+                String n=sf.getName().toLowerCase();
+                if(sf.isFile()&&n.endsWith(".so")&&(n.contains("panvk")||n.contains("panfrost"))){pick=sf.getName();break;}
+            }
+            return pick!=null?driver_entry.getName()+"/"+pick:"";
         }
         void request_select_custom_driver_file(){
             Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);

@@ -17,12 +17,14 @@
 #include "cpuinfo.h"
 #include "vkapi.h"
 #include "vkutil.h"
+#include "xe_vk_mesa_icd.h"
 
 //#include "cpptoml/include/cpptoml.h"
 
 #include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
+#include <filesystem>
 
 #include <android/log.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ax360e", __VA_ARGS__)
@@ -67,12 +69,47 @@ static void j_setup_launch_args(JNIEnv* env,jobject self,jobjectArray args ){
 }
 
 
-static jstring j_simple_device_info(JNIEnv* env, jobject thiz)
+// GPU信息页用的驱动库:读全局配置里选择的自定义驱动(目录则递归解析出驱动.so),
+// 未配置或路径无效则用系统libvulkan.so
+static std::pair<std::string,bool> vk_lib_info(const char* config_path) {
+    const std::pair<std::string,bool> default_info={"libvulkan.so",false};
+    if(!config_path||!std::filesystem::exists(config_path))
+        return default_info;
+
+    toml::table config;
+    try {
+        config=toml::parse_file(config_path);
+    } catch (const toml::parse_error&) {
+        return default_info;
+    }
+    auto path_node=config["Vulkan"]["vulkan_lib_path"].value<std::string>();
+    if(!path_node||path_node->empty()||*path_node=="default")
+        return default_info;
+    std::string path=xe::vk_mesa::ResolveDriverLibPath(*path_node);
+    if(path.empty()||!std::filesystem::exists(path))
+        return default_info;
+    return {path,true};
+}
+
+//public native String simple_device_info(String config_path,String native_lib_dir);
+static jstring j_simple_device_info(JNIEnv* env, jobject thiz, jstring config_path_j, jstring native_lib_dir_j)
 {
     std::string info;
 
-    auto get_gpu_info=[]()->std::string {
-        std::pair<std::string,bool> lib_info={"libvulkan.so",false};
+    // 本页跑在应用主进程里,没有经过setup_context:记下native库目录
+    // (adrenotools的hook库目录、libhardware.so空桩所在目录)
+    if(native_lib_dir_j){
+        const char* dir=env->GetStringUTFChars(native_lib_dir_j,nullptr);
+        if(dir&&*dir) g_native_lib_dir=dir;
+        env->ReleaseStringUTFChars(native_lib_dir_j,dir);
+    }
+
+    const char* config_path=config_path_j?env->GetStringUTFChars(config_path_j,nullptr):nullptr;
+    std::pair<std::string,bool> lib_info=vk_lib_info(config_path);
+    if(config_path_j) env->ReleaseStringUTFChars(config_path_j,config_path);
+
+    // 用指定的驱动库查询GPU信息;取不到(库加载失败/无设备/多个设备)返回空
+    auto query_gpu_info=[](const std::pair<std::string,bool>& lib_info)->std::optional<std::string> {
         vk_load(lib_info.first.c_str(),lib_info.second);
 
         struct clean_t{
@@ -90,39 +127,45 @@ static jstring j_simple_device_info(JNIEnv* env, jobject thiz)
 
         std::optional<VkInstance> inst=vk_create_instance("ax360e-gpu_info");
         if(!inst) {
-            return "获取gpu信息失败";
+            return std::nullopt;
         }
 
         clean.funcs.push_back([=](){
             vk_destroy_instance(*inst);
         });
 
-        if(int count=vk_get_physical_device_count(*inst);count!=1) {
-
-            if(count<1){
-                return "获取gpu信息失败";
-            }
-            if(count>1){
-                return "多个gpu!";
-            }
+        if(vk_get_physical_device_count(*inst)!=1) {
+            return std::nullopt;
         }
-        if(auto pdev=vk_get_physical_device(*inst);pdev) {
-            std::string gpu_name=vk_get_physical_device_properties(*pdev).deviceName;
-            std::string gpu_vk_ver=[](uint32_t v) {
-                std::ostringstream oss;
-                oss << (v >> 22) << "." << ((v >> 12) & 0x3ff) << "." << (v & 0xfff);
-                return oss.str();
-            }(vk_get_physical_device_properties(*pdev).apiVersion);
+        auto pdev=vk_get_physical_device(*inst);
+        if(!pdev) {
+            return std::nullopt;
+        }
+        VkPhysicalDeviceProperties props=vk_get_physical_device_properties(*pdev);
+        std::string gpu_name=props.deviceName;
+        std::string gpu_vk_ver=[](uint32_t v) {
+            std::ostringstream oss;
+            oss << (v >> 22) << "." << ((v >> 12) & 0x3ff) << "." << (v & 0xfff);
+            return oss.str();
+        }(props.apiVersion);
 
-            std::string gpu_ext=[&]() {
-                std::ostringstream oss;
-                for (auto ext : vk_get_physical_device_extension_properties(*pdev)) {
-                    oss <<"    * " << ext.extensionName << "\n";
-                }
-                return oss.str();
-            }();
-            return "GPU [" + gpu_name +"(Vulkan: "+gpu_vk_ver+ ")]:\n" + gpu_ext;
+        std::string gpu_ext=[&]() {
+            std::ostringstream oss;
+            for (auto ext : vk_get_physical_device_extension_properties(*pdev)) {
+                oss <<"    * " << ext.extensionName << "\n";
+            }
+            return oss.str();
+        }();
+        return "GPU [" + gpu_name +"(Vulkan: "+gpu_vk_ver+ ")]:\n" + gpu_ext;
+    };
 
+    auto get_gpu_info=[&]()->std::string {
+        if(auto result=query_gpu_info(lib_info))
+            return *result;
+        // 自定义驱动取不到信息(与设备不匹配等):退回系统驱动
+        if(lib_info.second){
+            if(auto result=query_gpu_info({"libvulkan.so",false}))
+                return *result;
         }
         return "获取gpu信息失败";
     };
@@ -1216,7 +1259,7 @@ int register_ax360e_Emulator(JNIEnv* env){
             { "setup_document_file_tree", "(Landroidx/documentfile/provider/DocumentFile;)V", (void *) j_setup_document_file_tree },
             { "setup_launch_args", "([Ljava/lang/String;)V", (void *) j_setup_launch_args },
             { "meta_info_from_god_game", "(Landroid/content/Context;Ljava/lang/String;)Laenu/ax360e/Emulator$GameInfo;", (void *) j_meta_info_from_god_game },
-            {"simple_device_info", "()Ljava/lang/String;", (void *) j_simple_device_info}
+            {"simple_device_info", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", (void *) j_simple_device_info}
             ,{"generate_config_xml", "(Ljava/lang/String;)Ljava/lang/String;", (void *) generate_config_xml}
             ,{"meta_info_from_iso_game", "(Landroid/content/Context;Ljava/lang/String;)Laenu/ax360e/Emulator$GameInfo;", (void *) j_meta_info_from_iso_game}
             ,{"meta_info_from_zar_game", "(Landroid/content/Context;Ljava/lang/String;)Laenu/ax360e/Emulator$GameInfo;", (void *) j_meta_info_from_zar_game}

@@ -115,6 +115,16 @@ public class Emulator {
     }
     public boolean support_custom_driver(){
         try {
+            // kgsl-3d0: Adreno; mali0: Mali(kbase内核驱动,panvk自定义驱动使用)
+            return new File("/dev/kgsl-3d0").exists() || new File("/dev/mali0").exists();
+        }catch(Exception e){
+            return false;
+        }
+    }
+
+    //adrenotools的功能(如自定义驱动强制最大频率)只在Adreno设备上有效
+    public boolean is_adreno_device(){
+        try {
             return new File("/dev/kgsl-3d0").exists();
         }catch(Exception e){
             return false;

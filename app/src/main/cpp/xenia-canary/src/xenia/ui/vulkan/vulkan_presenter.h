@@ -25,6 +25,10 @@
 #include "xenia/ui/vulkan/vulkan_device.h"
 #include "xenia/ui/vulkan/vulkan_gpu_completion_timeline.h"
 #include "xenia/ui/vulkan/vulkan_instance.h"
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+// 无VK_KHR_swapchain的驱动(如Mesa系的mali-panvk)的呈现路径
+#include "xenia/ui/vulkan/vulkan_native_buffer_swapchain_android.h"
+#endif
 
 namespace xe {
 namespace ui {
@@ -433,6 +437,12 @@ class VulkanPresenter final : public Presenter {
     VkFormat swapchain_render_pass_format = VK_FORMAT_UNDEFINED;
     bool swapchain_render_pass_clear_load_op = false;
 
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_AX360E
+    // 非空时经VK_ANDROID_native_buffer直接对ANativeWindow呈现(驱动无WSI),
+    // 此时vulkan_surface与swapchain保持为空
+    std::unique_ptr<NativeBufferSwapchain> native_buffer_swapchain;
+#endif
+
     VkSurfaceKHR vulkan_surface = VK_NULL_HANDLE;
     uint32_t present_queue_family = UINT32_MAX;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
@@ -457,6 +467,11 @@ class VulkanPresenter final : public Presenter {
   }
 
   bool InitializeSurfaceIndependent();
+
+  // 为尚无派生对象的交换链图像创建视图、帧缓冲与呈现信号量。连接时为全部图像
+  // 创建;native buffer交换链的图像集合在呈现过程中增长时,为新增图像补建。
+  // 访问规则同paint_context_(呈现线程或管理表面连接的线程)。
+  [[nodiscard]] bool CreateSwapchainImageObjects();
 
   [[nodiscard]] VkPipeline CreateGuestOutputPaintPipeline(
       GuestOutputPaintEffect effect, VkRenderPass render_pass);
