@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+
+    <string name="phone_vibration">设备模拟手柄震动</string>
+
     <string name="console_settings">主机设置</string>
     <string name="xbox_settings">Xbox 设置</string>
     <string name="xbox_settings_profiles_hint">玩家账号：创建、重命名、删除与开机登录</string>

@@ -646,21 +646,26 @@ public class EmulatorSettings extends AppCompatActivity {
             intent.setType("*/*");
             ((Activity)requireActivity()).startActivityForResult(intent, REQUEST_CODE_SELECT_CUSTOM_DRIVER);
         }
+        //键可能不在默认配置里，load 返回 null 时按隐含默认值处理
+        boolean is_config_value_modify(String key,String cur_val){
+            if(original_config==null) return false;
+            String orig=original_config.load_config_entry(key);
+            if(orig==null)
+                return cur_val!=null&&Boolean.parseBoolean(cur_val);
+            return !orig.equals(cur_val);
+        }
         void setup_pref_title_color(Preference preference,String cur_val){
             if(preference instanceof CheckBoxPreference){
                 CheckBoxPreference pref=(CheckBoxPreference) preference;
-                boolean modify=!original_config.load_config_entry(pref.getKey()).equals((cur_val));
-                pref.set_is_modify_color(modify);
+                pref.set_is_modify_color(is_config_value_modify(pref.getKey(),cur_val));
             }
             else if(preference instanceof SeekBarPreference){
                 SeekBarPreference pref=(SeekBarPreference) preference;
-                boolean modify=!original_config.load_config_entry(pref.getKey()).equals((cur_val));
-                pref.set_is_modify_color(modify);
+                pref.set_is_modify_color(is_config_value_modify(pref.getKey(),cur_val));
             }
             else if(preference instanceof ListPreference){
                 ListPreference pref=(ListPreference) preference;
-                boolean modify=!original_config.load_config_entry(pref.getKey()).equals((cur_val));
-                pref.set_is_modify_color(modify);
+                pref.set_is_modify_color(is_config_value_modify(pref.getKey(),cur_val));
             }
         }
         void setup_costom_driver_library_path(String new_path) {

@@ -48,6 +48,12 @@ namespace xe {
 
                 uint32_t packet_number_ = 1;
 
+                //Rumble：游戏每帧重发相同震动值，转发给 Java 最多 10Hz，
+                //归零通知立即下发以便及时停止震动
+                uint16_t last_rumble_left_ = 0;
+                uint16_t last_rumble_right_ = 0;
+                std::chrono::steady_clock::time_point last_rumble_notify_{};
+
                 explicit AndroidInputDriver(xe::ui::Window* window, size_t window_z_order);
                 ~AndroidInputDriver() override;
 

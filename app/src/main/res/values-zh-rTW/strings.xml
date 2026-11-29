@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+
+    <string name="phone_vibration">設備模擬手柄震動</string>s
     <string name="console_settings">主機設定</string>
     <string name="xbox_settings">Xbox 設定</string>
     <string name="xbox_settings_profiles_hint">玩家帳號：建立、重新命名、刪除與開機登入</string>

@@ -10,8 +10,6 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Message;
 import android.os.ParcelFileDescriptor;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.preference.PreferenceManager;
 import android.text.Editable;
 import android.text.InputType;
@@ -81,6 +79,20 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         });
     }
 
+    //native(AndroidInputDriver::SetState)上报的游戏震动：左/右电机速度 0..65535。
+    //只 post 到 UI 线程即返回，不阻塞 guest 线程
+    public static void on_gamepad_rumble(final int left_motor_speed, final int right_motor_speed){
+        Log.d("ax360e_rumble","L="+left_motor_speed+" R="+right_motor_speed);
+        final EmulatorActivity act=g_activity;
+        if(act==null) return;
+        act.runOnUiThread(new Runnable(){
+            @Override
+            public void run(){
+                RumbleManager.rumble(left_motor_speed,right_motor_speed);
+            }
+        });
+    }
+
     void setup_soft_input(){
         g_activity=this;
         imm=(InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
@@ -135,8 +147,6 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         root.addView(soft_input_view);
     }
     private SparseIntArray keysMap = new SparseIntArray();
-    private Vibrator vibrator=null;
-    private VibrationEffect vibrationEffect=null;
     boolean started=false;
     Dialog delay_dialog=null;
     String game_uri=null;
@@ -180,25 +190,18 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
 
         setup_soft_input();
 
-        load_key_map_and_vibrator();
+        load_key_map();
+        //"手机模拟震动"开关存 SharedPreferences（xenia 启动会重写 toml 丢弃未知键，不能放配置文件）
+        RumbleManager.init(this, PreferenceManager.getDefaultSharedPreferences(this)
+                .getBoolean("phone_vibration",false));
     }
-    void vibrator(){
-        if(vibrator!=null) {
-            vibrator.vibrate(vibrationEffect);
-        }
-    }
-
-    void load_key_map_and_vibrator() {
+    void load_key_map() {
         final SharedPreferences sPrefs = PreferenceManager.getDefaultSharedPreferences(this);
         keysMap.clear();
         for (int i = 0; i < KeyMapConfig.KEY_NAMEIDS.length; i++) {
             String keyName = Integer.toString(KeyMapConfig.KEY_NAMEIDS[i]);
             int keyCode = sPrefs.getInt(keyName, KeyMapConfig.DEFAULT_KEYMAPPERS[i]);
             keysMap.put(keyCode, KeyMapConfig.KEY_VALUES[i]);
-        }
-        if(sPrefs.getBoolean("enable_vibrator",false)){
-            vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
-            vibrationEffect = VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE);
         }
     }
     @Override
@@ -592,6 +595,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     protected void onDestroy()
     {
         super.onDestroy();
+        RumbleManager.stop();
         if(g_activity==this) g_activity=null;
         System.exit(0);
     }
@@ -603,7 +607,6 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         int gameKey = keysMap.get(keyCode, KEY_NO_MAPPED);
         if (gameKey == KEY_NO_MAPPED) return super.onKeyDown(keyCode, event);
         if (event.getRepeatCount() == 0){
-            vibrator();
             Emulator.get.key_event(gameKey, true,VirtualControl.KEY_VALUE_UNUSED);
             return true;
         }
@@ -683,13 +686,11 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             if (Float.compare(xaxis, -1.0f) == 0) {
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_LEFT, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_RIGHT, false,VirtualControl.KEY_VALUE_UNUSED);
-                vibrator();
                 pressed=true;
             } else if (Float.compare(xaxis, 1.0f) == 0) {
                 Emulator.get.key_event( VirtualControl.KEY_CODE_DPAD_RIGHT, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event( VirtualControl.KEY_CODE_DPAD_LEFT, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
             }
             // Check if the AXIS_HAT_Y value is -1 or 1, and set the D-pad
@@ -698,13 +699,11 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                 Emulator.get.key_event(  VirtualControl.KEY_CODE_DPAD_UP, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_DOWN, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
             } else if (Float.compare(yaxis, 1.0f) == 0) {
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_DOWN, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_UP, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
             }
         }
@@ -716,28 +715,24 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_LEFT, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_RIGHT, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
 
             } else if (keyEvent.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_RIGHT, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_LEFT, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
 
             } else if (keyEvent.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP) {
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_UP, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_DOWN, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
 
             } else if (keyEvent.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN) {
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_DOWN, true,VirtualControl.KEY_VALUE_UNUSED);
                 Emulator.get.key_event(VirtualControl.KEY_CODE_DPAD_UP, false,VirtualControl.KEY_VALUE_UNUSED);
 
-                vibrator();
                 pressed=true;
 
             }

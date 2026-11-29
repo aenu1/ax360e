@@ -173,7 +173,6 @@ struct XContentMetadata {
         language == XLanguage::kInvalid ? 1 : uint32_t(language) - 1;
 
     if (lang_id >= kNumLanguagesV2) {
-      assert_always();
       // no room for this lang, read from english slot..
       lang_id = uint32_t(XLanguage::kEnglish) - 1;
     }
@@ -187,8 +186,8 @@ struct XContentMetadata {
     }
 
     if (!str) {
-      // Invalid language ID?
-      assert_always();
+      // Language slot empty (normal for non-English packages) - callers
+      // iterate languages, so must not trap here.
       return u"";
     }
 
@@ -199,7 +198,6 @@ struct XContentMetadata {
     uint32_t lang_id = uint32_t(language) - 1;
 
     if (lang_id >= kNumLanguagesV2) {
-      assert_always();
       // no room for this lang, read from english slot..
       lang_id = uint32_t(XLanguage::kEnglish) - 1;
     }
@@ -213,8 +211,8 @@ struct XContentMetadata {
     }
 
     if (!str) {
-      // Invalid language ID?
-      assert_always();
+      // Language slot empty (normal for non-English packages) - callers
+      // iterate languages, so must not trap here.
       return u"";
     }
 
@@ -233,7 +231,6 @@ struct XContentMetadata {
     uint32_t lang_id = uint32_t(language) - 1;
 
     if (lang_id >= kNumLanguagesV2) {
-      assert_always();
       // no room for this lang, store in english slot..
       lang_id = uint32_t(XLanguage::kEnglish) - 1;
     }
@@ -247,8 +244,7 @@ struct XContentMetadata {
     }
 
     if (!str) {
-      // Invalid language ID?
-      assert_always();
+      // Language slot unavailable - handled by the caller.
       return false;
     }
 
@@ -261,7 +257,6 @@ struct XContentMetadata {
     uint32_t lang_id = uint32_t(language) - 1;
 
     if (lang_id >= kNumLanguagesV2) {
-      assert_always();
       // no room for this lang, store in english slot..
       lang_id = uint32_t(XLanguage::kEnglish) - 1;
     }
@@ -275,8 +270,7 @@ struct XContentMetadata {
     }
 
     if (!str) {
-      // Invalid language ID?
-      assert_always();
+      // Language slot unavailable - handled by the caller.
       return false;
     }
 

@@ -4,6 +4,8 @@ package aenu.ax360e;
 
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.preference.Preference;
 import android.preference.Preference.OnPreferenceChangeListener;
 import android.preference.PreferenceActivity;
@@ -89,27 +91,23 @@ public class KeyMapActivity extends AppCompatActivity {
         
 		((SVListView)findViewById(R.id.keymap_list)).setOnItemClickListener(click_l);
 		((Button)findViewById(R.id.keymap_reset)).setOnClickListener(reset_l);
-		((CheckBox)findViewById(R.id.enable_vibrator)).setChecked(sp.getBoolean("enable_vibrator",false));
-		((CheckBox)findViewById(R.id.enable_vibrator)).setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener(){
+
+		//设备模拟手柄震动：用手机马达模拟游戏内 XInput 震动。
+		//存 SharedPreferences（xenia 启动会重写 toml 丢弃未知键，不能放配置文件）
+		final CheckBox phone_vibration=findViewById(R.id.enable_phone_vibration);
+		phone_vibration.setChecked(sp.getBoolean("phone_vibration",false));
+		phone_vibration.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener(){
 			@Override
-			public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-				sp.edit().putBoolean("enable_vibrator",isChecked).commit();
+			public void onCheckedChanged(CompoundButton buttonView,boolean isChecked){
+				sp.edit().putBoolean("phone_vibration",isChecked).commit();
+				//开启时样例震动一下，便于确认生效
+				if(isChecked){
+					Vibrator v=(Vibrator)getSystemService(VIBRATOR_SERVICE);
+					if(v!=null)
+						v.vibrate(VibrationEffect.createOneShot(200,VibrationEffect.DEFAULT_AMPLITUDE));
+				}
 			}
 		});
-		/*
-		final String vibrator_duration_hiht=getString(R.string.vibrator_duration)+":  ";
-		((TextView)findViewById(R.id.vibrator_duration_label)).setText(vibrator_duration_hiht+sp.getInt("vibrator_duration",25));
-		((SeekBar)findViewById(R.id.vibrator_duration)).setProgress(sp.getInt("vibrator_duration",25));
-		((SeekBar)findViewById(R.id.vibrator_duration)).setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-			@Override
-			public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-				((TextView)findViewById(R.id.vibrator_duration_label)).setText(vibrator_duration_hiht+progress);
-			}
-			@Override
-			public void onStartTrackingTouch(SeekBar seekBar) {}
-			@Override
-			public void onStopTrackingTouch(SeekBar seekBar) {}
-		});*/
 
 		refresh_view();
     }

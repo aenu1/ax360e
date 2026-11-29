@@ -11,6 +11,11 @@
 #include "xenia/ui/virtual_key.h"
 #include "xenia/base/logging.h"
 
+namespace ae {
+    // Defined in ax360e_emu.cpp: forwards rumble to Java (gamepad/phone vibrators).
+    void notify_gamepad_rumble(uint16_t left_motor_speed, uint16_t right_motor_speed);
+}
+
 namespace xe {
     namespace hid {
         namespace android {
@@ -201,6 +206,25 @@ namespace xe {
                 //XELOGI( "AID:SetState {}", user_index );
                 if (user_index != 0) {
                     return X_ERROR_DEVICE_NOT_CONNECTED;
+                }
+
+                if (vibration != nullptr) {
+                    const uint16_t left = (uint16_t) vibration->left_motor_speed;
+                    const uint16_t right = (uint16_t) vibration->right_motor_speed;
+                    const bool active = left != 0 || right != 0;
+                    const bool was_active =
+                            last_rumble_left_ != 0 || last_rumble_right_ != 0;
+                    // 10Hz max while rumbling (games re-send every frame),
+                    // but a stop (->0) must be forwarded immediately.
+                    const bool due = std::chrono::steady_clock::now() -
+                                             last_rumble_notify_ >=
+                                     std::chrono::milliseconds(100);
+                    if ((active && due) || (!active && was_active)) {
+                        last_rumble_left_ = left;
+                        last_rumble_right_ = right;
+                        last_rumble_notify_ = std::chrono::steady_clock::now();
+                        ae::notify_gamepad_rumble(left, right);
+                    }
                 }
 
                 return X_ERROR_SUCCESS;

@@ -911,6 +911,7 @@ namespace ae{
     static jclass g_class_EmulatorActivity=nullptr;
     static jmethodID g_mid_show_soft_input=nullptr;
     static jmethodID g_mid_hide_soft_input=nullptr;
+    static jmethodID g_mid_on_gamepad_rumble=nullptr;
 
     static JNIEnv* get_jni_env(){
         JNIEnv* env=nullptr;
@@ -937,10 +938,23 @@ namespace ae{
         env->CallStaticVoidMethod(g_class_EmulatorActivity,g_mid_hide_soft_input);
     }
 
-    void set_activity_jni_cache(jclass cls,jmethodID show,jmethodID hide){
+    void set_activity_jni_cache(jclass cls,jmethodID show,jmethodID hide,jmethodID rumble){
         g_class_EmulatorActivity=cls;
         g_mid_show_soft_input=show;
         g_mid_hide_soft_input=hide;
+        g_mid_on_gamepad_rumble=rumble;
+    }
+
+    // ---- Gamepad rumble bridge (AndroidInputDriver::SetState -> Java) ----
+    // Games call XInputSetState from guest threads; the Java side only posts
+    // to the UI thread and returns, so the guest is never blocked by
+    // vibrator binder traffic.
+    void notify_gamepad_rumble(uint16_t left_motor_speed, uint16_t right_motor_speed){
+        if(!g_class_EmulatorActivity||!g_mid_on_gamepad_rumble) return;
+        JNIEnv* env=get_jni_env();
+        if(!env) return;
+        env->CallStaticVoidMethod(g_class_EmulatorActivity,g_mid_on_gamepad_rumble,
+                                  (jint)left_motor_speed,(jint)right_motor_speed);
     }
 
     void ime_input(const char* text,bool done){
@@ -1108,6 +1122,8 @@ int cache_ax360e_activity_jni(JNIEnv* env){
         env->DeleteGlobalRef(gcls);
         return JNI_ERR;
     }
-    ae::set_activity_jni_cache(gcls,mid_show,mid_hide);
+    // Rumble bridge is optional: must not break library loading.
+    jmethodID mid_rumble=env->GetStaticMethodID(gcls,"on_gamepad_rumble","(II)V");
+    ae::set_activity_jni_cache(gcls,mid_show,mid_hide,mid_rumble);
     return JNI_OK;
 }
