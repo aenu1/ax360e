@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">لرزش گوشی</string>
+
+    <string name="save_state">ذخیره وضعیت</string>
+    <string name="load_state">بارگذاری وضعیت</string>
+    <string name="delete_state">حذف وضعیت</string>
+    <string name="slot">جایگاه</string>
+    <string name="empty">خالی</string>
+    <string name="saving">در حال ذخیره...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">در حال توقف موقت...</string>
+    <string name="resuming">در حال ازسرگیری...</string>
+    <string name="frozen">منجمد</string>
+    <string name="failed">ناموفق</string>
+
     <string name="console_settings">تنظیمات کنسول</string>
     <string name="xbox_settings">تنظیمات Xbox</string>
     <string name="xbox_settings_profiles_hint">گیمرتگ‌ها: ساخت، تغییر نام، حذف و ورود هنگام راه‌اندازی</string>

@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">การสั่นของโทรศัพท์</string>
+
+    <string name="save_state">บันทึกสถานะ</string>
+    <string name="load_state">โหลดสถานะ</string>
+    <string name="delete_state">ลบสถานะ</string>
+    <string name="slot">ช่อง</string>
+    <string name="empty">ว่าง</string>
+    <string name="saving">กำลังบันทึก...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">กำลังหยุดชั่วคราว...</string>
+    <string name="resuming">กำลังเล่นต่อ...</string>
+    <string name="frozen">ค้าง</string>
+    <string name="failed">ล้มเหลว</string>
+
     <string name="console_settings">การตั้งค่าคอนโซล</string>
     <string name="xbox_settings">การตั้งค่า Xbox</string>
     <string name="xbox_settings_profiles_hint">Gamertag: สร้าง เปลี่ยนชื่อ ลบ และลงชื่อเข้าใช้เมื่อเปิดเครื่อง</string>

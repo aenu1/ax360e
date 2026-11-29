@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Getaran Telefon</string>
+
+    <string name="save_state">Simpan Keadaan</string>
+    <string name="load_state">Muat Keadaan</string>
+    <string name="delete_state">Padam Keadaan</string>
+    <string name="slot">Slot</string>
+    <string name="empty">Kosong</string>
+    <string name="saving">Menyimpan...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Menjeda...</string>
+    <string name="resuming">Menyambung semula...</string>
+    <string name="frozen">Beku</string>
+    <string name="failed">Gagal</string>
+
     <string name="console_settings">Tetapan Konsol</string>
     <string name="xbox_settings">Tetapan Xbox</string>
     <string name="xbox_settings_profiles_hint">Gamertag: cipta, namakan semula, padam dan log masuk semasa but</string>

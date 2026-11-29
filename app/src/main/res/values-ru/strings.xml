@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Вибрация телефона</string>
+
+    <string name="save_state">Сохранить состояние</string>
+    <string name="load_state">Загрузить состояние</string>
+    <string name="delete_state">Удалить состояние</string>
+    <string name="slot">Слот</string>
+    <string name="empty">Пусто</string>
+    <string name="saving">Сохранение...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Пауза...</string>
+    <string name="resuming">Возобновление...</string>
+    <string name="frozen">Заморожено</string>
+    <string name="failed">Не удалось</string>
+
     <string name="console_settings">Настройки консоли</string>
     <string name="xbox_settings">Настройки Xbox</string>
     <string name="xbox_settings_profiles_hint">Гаммертеги: создание, переименование, удаление и вход при запуске</string>

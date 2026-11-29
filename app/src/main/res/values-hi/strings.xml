@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">फ़ोन कंपन</string>
+
+    <string name="save_state">स्थिति सहेजें</string>
+    <string name="load_state">स्थिति लोड करें</string>
+    <string name="delete_state">स्थिति हटाएँ</string>
+    <string name="slot">स्लॉट</string>
+    <string name="empty">खाली</string>
+    <string name="saving">सहेजा जा रहा है...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">रोका जा रहा है...</string>
+    <string name="resuming">फिर से शुरू किया जा रहा है...</string>
+    <string name="frozen">जमे हुए</string>
+    <string name="failed">विफल</string>
+
     <string name="console_settings">कंसोल सेटिंग्स</string>
     <string name="xbox_settings">Xbox सेटिंग्स</string>
     <string name="xbox_settings_profiles_hint">गेमरटैग: बनाएँ, नाम बदलें, हटाएँ और बूट पर साइन-इन करें</string>

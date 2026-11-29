@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Вібрація телефона</string>
+
+    <string name="save_state">Зберегти стан</string>
+    <string name="load_state">Завантажити стан</string>
+    <string name="delete_state">Видалити стан</string>
+    <string name="slot">Слот</string>
+    <string name="empty">Порожньо</string>
+    <string name="saving">Збереження...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Пауза...</string>
+    <string name="resuming">Відновлення...</string>
+    <string name="frozen">Заморожено</string>
+    <string name="failed">Не вдалося</string>
+
     <string name="console_settings">Налаштування консолі</string>
     <string name="xbox_settings">Налаштування Xbox</string>
     <string name="xbox_settings_profiles_hint">Ґаммертеґи: створення, перейменування, видалення та вхід під час запуску</string>

@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Telefon Titreşimi</string>
+
+    <string name="save_state">Durumu Kaydet</string>
+    <string name="load_state">Durumu Yükle</string>
+    <string name="delete_state">Durumu Sil</string>
+    <string name="slot">Yuva</string>
+    <string name="empty">Boş</string>
+    <string name="saving">Kaydediliyor...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Duraklatılıyor...</string>
+    <string name="resuming">Devam ediliyor...</string>
+    <string name="frozen">Donmuş</string>
+    <string name="failed">Başarısız</string>
+
     <string name="console_settings">Konsol Ayarları</string>
     <string name="xbox_settings">Xbox Ayarları</string>
     <string name="xbox_settings_profiles_hint">Gamertag\'ler: oluşturma, yeniden adlandırma, silme ve açılışta oturum açma</string>

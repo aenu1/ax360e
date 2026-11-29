@@ -3,6 +3,18 @@
 
     <string name="phone_vibration">设备模拟手柄震动</string>
 
+    <string name="save_state">即时存档</string>
+    <string name="load_state">即时读档</string>
+    <string name="delete_state">删除存档</string>
+    <string name="slot">存档位</string>
+    <string name="empty">空</string>
+    <string name="saving">保存中...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">暂停中...</string>
+    <string name="resuming">恢复中...</string>
+    <string name="frozen">已冻结</string>
+    <string name="failed">失败</string>
+
     <string name="console_settings">主机设置</string>
     <string name="xbox_settings">Xbox 设置</string>
     <string name="xbox_settings_profiles_hint">玩家账号：创建、重命名、删除与开机登录</string>

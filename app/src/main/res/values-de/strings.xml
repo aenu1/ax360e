@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Handyvibration</string>
+
+    <string name="save_state">Spielstand speichern</string>
+    <string name="load_state">Spielstand laden</string>
+    <string name="delete_state">Spielstand löschen</string>
+    <string name="slot">Slot</string>
+    <string name="empty">Leer</string>
+    <string name="saving">Speichern...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Pausieren...</string>
+    <string name="resuming">Fortsetzen...</string>
+    <string name="frozen">Eingefroren</string>
+    <string name="failed">Fehlgeschlagen</string>
+
     <string name="console_settings">Konsoleneinstellungen</string>
     <string name="xbox_settings">Xbox-Einstellungen</string>
     <string name="xbox_settings_profiles_hint">Gamertags: erstellen, umbenennen, löschen und beim Start anmelden</string>

@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Rung điện thoại</string>
+
+    <string name="save_state">Lưu trạng thái</string>
+    <string name="load_state">Tải trạng thái</string>
+    <string name="delete_state">Xóa trạng thái</string>
+    <string name="slot">Slot</string>
+    <string name="empty">Trống</string>
+    <string name="saving">Đang lưu...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Đang tạm dừng...</string>
+    <string name="resuming">Đang tiếp tục...</string>
+    <string name="frozen">Đóng băng</string>
+    <string name="failed">Thất bại</string>
+
     <string name="console_settings">Cài đặt máy chơi game</string>
     <string name="xbox_settings">Cài đặt Xbox</string>
     <string name="xbox_settings_profiles_hint">Gamertag: tạo, đổi tên, xóa và đăng nhập khi khởi động</string>

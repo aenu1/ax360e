@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Vibración del teléfono</string>
+
+    <string name="save_state">Guardar estado</string>
+    <string name="load_state">Cargar estado</string>
+    <string name="delete_state">Eliminar estado</string>
+    <string name="slot">Ranura</string>
+    <string name="empty">Vacío</string>
+    <string name="saving">Guardando...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Pausando...</string>
+    <string name="resuming">Reanudando...</string>
+    <string name="frozen">Congelado</string>
+    <string name="failed">Fallido</string>
+
     <string name="console_settings">Configuración de la consola</string>
     <string name="xbox_settings">Configuración de Xbox</string>
     <string name="xbox_settings_profiles_hint">Gamertags: crear, renombrar, eliminar e iniciar sesión al arrancar</string>

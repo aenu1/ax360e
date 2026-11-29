@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Telefoontrilling</string>
+
+    <string name="save_state">Status opslaan</string>
+    <string name="load_state">Status laden</string>
+    <string name="delete_state">Status verwijderen</string>
+    <string name="slot">Slot</string>
+    <string name="empty">Leeg</string>
+    <string name="saving">Opslaan...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Pauzeren...</string>
+    <string name="resuming">Hervatten...</string>
+    <string name="frozen">Bevroren</string>
+    <string name="failed">Mislukt</string>
+
     <string name="console_settings">Console-instellingen</string>
     <string name="xbox_settings">Xbox-instellingen</string>
     <string name="xbox_settings_profiles_hint">Gamertags: maken, hernoemen, verwijderen en aanmelden bij opstarten</string>

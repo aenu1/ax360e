@@ -1,7 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <string name="phone_vibration">設備模擬手柄震動</string>s
+    <string name="phone_vibration">設備模擬手柄震動</string>
+
+    <string name="save_state">即時存檔</string>
+    <string name="load_state">即時讀檔</string>
+    <string name="delete_state">刪除存檔</string>
+    <string name="slot">存檔位</string>
+    <string name="empty">空</string>
+    <string name="saving">儲存中...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">暫停中...</string>
+    <string name="resuming">恢復中...</string>
+    <string name="frozen">已凍結</string>
+    <string name="failed">失敗</string>
+
     <string name="console_settings">主機設定</string>
     <string name="xbox_settings">Xbox 設定</string>
     <string name="xbox_settings_profiles_hint">玩家帳號：建立、重新命名、刪除與開機登入</string>

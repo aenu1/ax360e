@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">Getar Ponsel</string>
+
+    <string name="save_state">Simpan Status</string>
+    <string name="load_state">Muat Status</string>
+    <string name="delete_state">Hapus Status</string>
+    <string name="slot">Slot</string>
+    <string name="empty">Kosong</string>
+    <string name="saving">Menyimpan...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">Menjeda...</string>
+    <string name="resuming">Melanjutkan...</string>
+    <string name="frozen">Membeku</string>
+    <string name="failed">Gagal</string>
+
     <string name="console_settings">Pengaturan Konsol</string>
     <string name="xbox_settings">Pengaturan Xbox</string>
     <string name="xbox_settings_profiles_hint">Gamertag: buat, ganti nama, hapus, dan masuk saat boot</string>

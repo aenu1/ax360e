@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">اهتزاز الهاتف</string>
+
+    <string name="save_state">حفظ الحالة</string>
+    <string name="load_state">تحميل الحالة</string>
+    <string name="delete_state">حذف الحالة</string>
+    <string name="slot">الخانة</string>
+    <string name="empty">فارغ</string>
+    <string name="saving">جارٍ الحفظ...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">جارٍ الإيقاف المؤقت...</string>
+    <string name="resuming">جارٍ الاستئناف...</string>
+    <string name="frozen">مجمَّد</string>
+    <string name="failed">فشل</string>
+
     <string name="console_settings">إعدادات الجهاز</string>
     <string name="xbox_settings">إعدادات Xbox</string>
     <string name="xbox_settings_profiles_hint">بطاقات اللاعب: الإنشاء وإعادة التسمية والحذف وتسجيل الدخول عند بدء التشغيل</string>

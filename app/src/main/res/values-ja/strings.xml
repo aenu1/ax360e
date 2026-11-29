@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">端末の振動</string>
+
+    <string name="save_state">ステートセーブ</string>
+    <string name="load_state">ステートロード</string>
+    <string name="delete_state">ステート削除</string>
+    <string name="slot">スロット</string>
+    <string name="empty">空</string>
+    <string name="saving">保存中...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">一時停止中...</string>
+    <string name="resuming">再開中...</string>
+    <string name="frozen">凍結</string>
+    <string name="failed">失敗</string>
+
     <string name="console_settings">本体設定</string>
     <string name="xbox_settings">Xbox 設定</string>
     <string name="xbox_settings_profiles_hint">ゲーマータグ：作成、名前変更、削除、起動時のサインイン</string>

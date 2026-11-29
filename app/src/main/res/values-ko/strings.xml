@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="phone_vibration">휴대폰 진동</string>
+
+    <string name="save_state">상태 저장</string>
+    <string name="load_state">상태 불러오기</string>
+    <string name="delete_state">상태 삭제</string>
+    <string name="slot">슬롯</string>
+    <string name="empty">비어 있음</string>
+    <string name="saving">저장 중...</string>
+    <!--string name="loading">Loading...</string-->
+    <string name="pausing">일시정지 중...</string>
+    <string name="resuming">재개 중...</string>
+    <string name="frozen">동결됨</string>
+    <string name="failed">실패</string>
+
     <string name="console_settings">본체 설정</string>
     <string name="xbox_settings">Xbox 설정</string>
     <string name="xbox_settings_profiles_hint">게이머태그: 만들기, 이름 변경, 삭제 및 부팅 시 로그인</string>
