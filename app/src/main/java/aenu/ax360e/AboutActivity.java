@@ -76,7 +76,8 @@ public class AboutActivity extends AppCompatActivity {
                 +"1.20(2026-10-27)\n"
                 + " *同步xenia canary的更新\n"
                 + " *部分修正与优化\n"
-                + " \n";
+                +"1.21(2026-11-29)\n"
+                + " *部分修正与优化\n";
 
         return log;
     }
