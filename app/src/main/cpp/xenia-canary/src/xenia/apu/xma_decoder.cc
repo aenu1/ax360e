@@ -9,6 +9,8 @@
 
 #include "xenia/apu/xma_decoder.h"
 
+#include <chrono>
+
 #include "xenia/apu/xma_context.h"
 #include "xenia/apu/xma_context_fake.h"
 #include "xenia/apu/xma_context_master.h"
@@ -205,14 +207,41 @@ void XmaDecoder::WorkerThreadMain() {
     }
 
     if (paused_) {
+      // 从这里到 Resume 解码线程不碰任何上下文：这期间的 kick 由调用它
+      // 的线程自己就地解码（WaitForContextWorkDone）。
+      worker_parked_.store(true, std::memory_order_release);
       pause_fence_.Signal();
       resume_fence_.Wait();
+      worker_parked_.store(false, std::memory_order_release);
     }
 
     if (did_work) {
       continue;
     }
     xe::threading::Wait(work_event_.get(), false);
+  }
+}
+
+// 存档和暂停都是先停解码器、再冻 guest 线程，中间 guest 还在跑。这期间
+// 的 kick 解码线程不会再处理；而写 kick 寄存器的线程正处在缺页处理函数
+// 里，没有可保存的寄存器溢出，照旧无限等下去的话它再也回不到 guest
+// 代码，存档也就永远等不到它停靠。所以解码线程停靠之后，kick 由调用
+// 它的线程自己就地解码——和不使用专门解码线程时一样。
+void XmaDecoder::WaitForContextWorkDone(XmaContext& context) {
+  for (;;) {
+    if (worker_parked_.load(std::memory_order_acquire)) {
+      // 和解码线程的处理一样：解码了就通知其它等在这个上下文上的线程。
+      if (context.Work()) {
+        context.SignalWorkDone();
+      }
+      return;
+    }
+    // 分段地等：解码线程可能在这中间停靠。
+    const auto result = xe::threading::Wait(
+        context.work_completion_event(), false, std::chrono::milliseconds(20));
+    if (result != xe::threading::WaitResult::kTimeout) {
+      return;
+    }
   }
 }
 
@@ -430,7 +459,7 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
       while (remaining) {
         const uint32_t context_id =
             base_context_id + std::countr_zero(remaining);
-        contexts_[context_id]->WaitForWorkDone();
+        WaitForContextWorkDone(*contexts_[context_id]);
         remaining &= remaining - 1;
       }
     }

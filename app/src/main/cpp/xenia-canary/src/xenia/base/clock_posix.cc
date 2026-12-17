@@ -68,4 +68,9 @@ uint64_t Clock::QueryHostUptimeMillis() {
 }
 
 uint64_t Clock::QueryHostInterruptTime() { return host_tick_count_platform(); }
+
+uint64_t Clock::QueryHostSystemTimePrecise() {
+  // 这里的 gettimeofday 不按定时器节拍量化。
+  return Clock::QueryHostSystemTime();
+}
 }  // namespace xe

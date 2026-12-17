@@ -347,6 +347,12 @@ class ResultBase : public Result {
   T value_;
 };
 
+// 64 位结果要原样交给 guest，不能截成 32 位。
+template <>
+inline void ResultBase<uint64_t>::Store(PPCContext* ppc_context) {
+  ppc_context->r[3] = value_;
+}
+
 }  // namespace shim
 
 using int_t = const shim::ParamBase<int32_t>&;

@@ -65,6 +65,8 @@ class XmaDecoder {
 
  private:
   void WorkerThreadMain();
+  // 等 |context| 这次 kick 解码完成；解码线程已停靠时就地解码。
+  void WaitForContextWorkDone(XmaContext& context);
 
   static uint32_t MMIOReadRegisterThunk(void* ppc_context, XmaDecoder* as,
                                         uint32_t addr) {
@@ -86,6 +88,8 @@ class XmaDecoder {
   std::atomic<bool> paused_ = false;
   xe::threading::Fence pause_fence_;   // Signaled when worker paused.
   xe::threading::Fence resume_fence_;  // Signaled when resume requested.
+  // 解码线程停在暂停栅栏上：Resume 之前它不再处理任何 kick。
+  std::atomic<bool> worker_parked_{false};
 
   XmaRegisterFile register_file_;
 

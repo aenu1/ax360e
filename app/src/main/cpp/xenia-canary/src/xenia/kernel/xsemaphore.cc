@@ -66,6 +66,9 @@ bool XSemaphore::ReleaseSemaphore(int32_t release_count,
   if (out_previous_count) {
     *out_previous_count = previous_count;
   }
+  if (success) {
+    NoteWake(int32_t(priority_increment()));
+  }
   return success;
 }
 

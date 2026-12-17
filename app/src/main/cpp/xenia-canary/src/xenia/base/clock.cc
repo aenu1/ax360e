@@ -67,6 +67,8 @@ std::pair<uint64_t, uint64_t> guest_tick_ratio_ = std::make_pair(1, 1);
 
 // Native guest ticks.
 uint64_t last_guest_tick_count_ = 0;
+// 宿主 tick 换算成 guest tick 时没除尽的余数（下一次接着算）。
+uint64_t guest_tick_remainder_ = 0;
 // Last sampled host tick count.
 uint64_t last_host_tick_count_ = Clock::QueryHostTickCount();
 
@@ -125,9 +127,12 @@ uint64_t UpdateGuestClock() {
     if (guest_clock_paused_.load(std::memory_order_relaxed)) {
       return last_guest_tick_count_;
     }
-    uint64_t guest_tick_delta =
-        host_tick_delta * guest_tick_ratio_.first / guest_tick_ratio_.second;
-    last_guest_tick_count_ += guest_tick_delta;
+    // 余数留给下一次：每次调用都截断的话，时基读得越频繁 guest 时钟走得
+    // 越慢（几条线程盯着时基自旋时能慢百分之几）。
+    const uint64_t scaled =
+        host_tick_delta * guest_tick_ratio_.first + guest_tick_remainder_;
+    guest_tick_remainder_ = scaled % guest_tick_ratio_.second;
+    last_guest_tick_count_ += scaled / guest_tick_ratio_.second;
     return last_guest_tick_count_;
   } else {
     // Wait until another thread has finished updating the clock.
@@ -166,8 +171,18 @@ uint64_t Clock::QueryHostTickCount() {
 
 double Clock::guest_time_scalar() { return guest_time_scalar_; }
 
+// 宿主开机以来的 100ns 计数，取自 tick 计数背后的同一个计数器：精度
+// 足以区分 guest 的时钟拍。（Windows 上的共享 interrupt time 只在宿主
+// 定时器节拍上才变。）
+static uint64_t HostInterruptTimePrecise() {
+  const uint64_t ticks = Clock::QueryHostTickCount();
+  const uint64_t frequency = Clock::QueryHostTickFrequency();
+  return ticks / frequency * 10000000ull +
+         (ticks % frequency) * 10000000ull / frequency;
+}
+
 void Clock::PauseGuestClock() {
-  guest_interrupt_pause_start_ = Clock::QueryHostInterruptTime();
+  guest_interrupt_pause_start_ = HostInterruptTimePrecise();
   guest_clock_paused_.store(true);
 }
 
@@ -196,13 +211,14 @@ bool Clock::RestoreGuestClockTicks(uint64_t ticks, uint64_t interrupt_time) {
     std::lock_guard<tick_mutex_type> lock(tick_mutex_);
     last_guest_tick_count_ = ticks;
     last_host_tick_count_ = Clock::QueryHostTickCount();
+    guest_tick_remainder_ = 0;
   }
   guest_interrupt_offset_.store(
-      Clock::QueryHostInterruptTime() - interrupt_time,
+      HostInterruptTimePrecise() - interrupt_time,
       std::memory_order_relaxed);
   // The resume path folds (now - pause_start) into the offset; re-anchor the
   // pause so the freeze duration spent before this rewind is not folded in.
-  guest_interrupt_pause_start_ = Clock::QueryHostInterruptTime();
+  guest_interrupt_pause_start_ = HostInterruptTimePrecise();
   return true;
 }
 
@@ -222,7 +238,7 @@ void Clock::ResumeGuestClock() {
   // so KeQueryInterruptTime consumers also skip the pause.
   if (guest_clock_paused_.load(std::memory_order_relaxed)) {
     const uint64_t folded =
-        Clock::QueryHostInterruptTime() - guest_interrupt_pause_start_;
+        HostInterruptTimePrecise() - guest_interrupt_pause_start_;
     guest_interrupt_offset_.fetch_add(folded, std::memory_order_relaxed);
   }
   guest_clock_paused_.store(false);
@@ -272,8 +288,11 @@ uint64_t Clock::QueryGuestSystemTime() {
 }
 
 uint64_t Clock::QueryGuestInterruptTime() {
-  return Clock::QueryHostInterruptTime() -
-         guest_interrupt_offset_.load(std::memory_order_relaxed);
+  const uint64_t elapsed =
+      HostInterruptTimePrecise() -
+      guest_interrupt_offset_.load(std::memory_order_relaxed);
+  // 每个时钟中断走一步 1ms，guest 读到的值里不会出现半拍。
+  return elapsed * 100 / kGuestClockTickNs * 10000;
 }
 
 uint32_t Clock::QueryGuestUptimeMillis() {

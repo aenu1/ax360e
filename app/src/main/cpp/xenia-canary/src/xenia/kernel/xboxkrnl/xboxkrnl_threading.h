@@ -57,9 +57,16 @@ void xeKeInitializeApc(XAPC* apc, uint32_t thread_ptr, uint32_t kernel_routine,
 uint32_t xeKeInsertQueueApc(XAPC* apc, uint32_t arg1, uint32_t arg2,
                             uint32_t priority_increment,
                             cpu::ppc::PPCContext* context);
+// |apc_mode| 选 APC 链（0 内核，1 用户）。|internal_apc| 标记 xenia 自己
+// 入队的 APC（I/O 完成）：xeDeliverApcs 允许它在两种模式下都结束等待，
+// 正如它在真机上本来就是内核 APC。
 uint32_t xeNtQueueApcThread(uint32_t thread_handle, uint32_t apc_routine,
                             uint32_t apc_routine_context, uint32_t arg1,
-                            uint32_t arg2, cpu::ppc::PPCContext* context);
+                            uint32_t arg2, cpu::ppc::PPCContext* context,
+                            uint32_t apc_mode = 1, bool internal_apc = false);
+// 没有 ThreadState 的宿主线程（POSIX 上定时器回调所在的定时器线程、I/O
+// 完成线程）入队 APC 时借用的 guest 上下文；分配不出来时返回空。
+cpu::ppc::PPCContext* xeHostThreadContext(KernelState* kernel_state);
 void xeKfLowerIrql(PPCContext* ctx, unsigned char new_irql);
 unsigned char xeKfRaiseIrql(PPCContext* ctx, unsigned char new_irql);
 
@@ -69,6 +76,11 @@ uint32_t xeKeKfAcquireSpinLock(PPCContext* ctx, X_KSPINLOCK* lock,
                                bool change_irql = true);
 
 X_STATUS xeProcessUserApcs(PPCContext* ctx);
+X_STATUS xeProcessKernelApcs(PPCContext* ctx);
+// 跑调用线程的一次可警醒等待可以投递的东西：processor_mode 是线程请求
+// 的等待模式。等待必须结束时返回 X_STATUS_USER_APC，等待继续时返回
+// X_STATUS_SUCCESS（只跑了内核 APC，或这个等待模式什么都不投递）。
+X_STATUS xeDeliverApcs(PPCContext* ctx, uint32_t processor_mode);
 
 void xeRundownApcs(PPCContext* ctx);
 uint32_t xeKeGetCurrentProcessType(PPCContext* context);

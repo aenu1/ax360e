@@ -10,6 +10,7 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+#include "xenia/base/clock.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
@@ -113,13 +114,10 @@ void KeRestoreFloatingPointState_entry(const ppc_context_t& ctx) {
 }
 DECLARE_XBOXKRNL_EXPORT1(KeRestoreFloatingPointState, kNone, kSketchy);
 
-static qword_result_t KeQueryInterruptTime_entry(const ppc_context_t& ctx) {
-  auto kstate = ctx->kernel_state;
-  uint32_t ts_bundle = kstate->GetKeTimestampBundle();
-  X_TIME_STAMP_BUNDLE* bundle =
-      ctx->TranslateVirtual<X_TIME_STAMP_BUNDLE*>(ts_bundle);
-
-  return xe::load_and_swap<uint64_t>(&bundle->interrupt_time);
+static qword_result_t KeQueryInterruptTime_entry(const ppc_context_t&) {
+  // 不经时间戳 bundle：那个由宿主定时器刷新，步长比时钟拍粗，
+  // 而 interrupt time 是每拍走一步的。
+  return xe::Clock::QueryGuestInterruptTime();
 }
 DECLARE_XBOXKRNL_EXPORT1(KeQueryInterruptTime, kNone, kImplemented);
 

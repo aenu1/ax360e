@@ -14,7 +14,10 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+#include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xsemaphore.h"
+#include "xenia/kernel/xscheduler.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/kernel/xtimer.h"
 #include "xenia/xbox.h"
 
@@ -239,15 +242,17 @@ DECLARE_XBOXKRNL_EXPORT1(NtResumeThread, kThreading, kImplemented);
 
 dword_result_t KeResumeThread_entry(pointer_t<X_KTHREAD> thread_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
+  uint32_t previous_suspend_count = 0;
   auto thread = XObject::GetNativeObject<XThread>(kernel_state(), thread_ptr,
                                                   ThreadObject);
   if (thread) {
-    result = thread->Resume();
+    result = thread->Resume(&previous_suspend_count);
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
 
-  return result;
+  // 同 NtResumeThread：返回值是之前的挂起计数。
+  return result == X_STATUS_SUCCESS ? previous_suspend_count : 0;
 }
 DECLARE_XBOXKRNL_EXPORT1(KeResumeThread, kThreading, kImplemented);
 
@@ -258,35 +263,15 @@ dword_result_t NtSuspendThread_entry(dword_t handle,
   uint32_t suspend_count = 0;
 
   auto thread = kernel_state()->object_table()->LookupObject<XThread>(handle);
+
   if (thread) {
     if (thread->type() == XObject::Type::Thread) {
-      auto current_pcr = context->TranslateVirtualGPR<X_KPCR*>(context->r[13]);
-
-#if XE_PLATFORM_WIN32
-      if (current_pcr->prcb_data.current_thread == thread->guest_object() ||
-          !thread->guest_object<X_KTHREAD>()->terminated) {
+      if (!thread->guest_object<X_KTHREAD>()->terminated) {
+        // 挂起调用线程会让它停靠到被恢复为止；这次调用不会返回。
         result = thread->Suspend(&suspend_count);
       } else {
         return X_STATUS_THREAD_IS_TERMINATING;
       }
-#else
-      // Handle self-suspension specially to avoid deadlock.
-      if (!thread->guest_object<X_KTHREAD>()->terminated) {
-        bool is_self_suspend =
-            (current_pcr->prcb_data.current_thread == thread->guest_object());
-
-        if (is_self_suspend) {
-          XELOGD("Thread {:X} self-suspending", thread->handle());
-          suspend_count = thread->SelfSuspend();
-          result = X_STATUS_SUCCESS;
-          XELOGD("Thread {:X} resumed", thread->handle());
-        } else {
-          result = thread->Suspend(&suspend_count);
-        }
-      } else {
-        return X_STATUS_THREAD_IS_TERMINATING;
-      }
-#endif
     } else {
       return X_STATUS_OBJECT_TYPE_MISMATCH;
     }
@@ -353,6 +338,10 @@ dword_result_t KeSetAffinityThread_entry(pointer_t<X_KTHREAD> thread_ptr,
   // Windows NT, stores the previous affinity via the pointer provided as an
   // argument, not in the return value - the return value is used for the
   // result.
+  if (xe::kernel::SchedulerTraceEnabled()) {
+    XELOGI("sched: KeSetAffinityThread({:08X}, {:08X})", thread_ptr.guest_address(),
+           affinity.value());
+  }
   if (!affinity) {
     return X_STATUS_INVALID_PARAMETER;
   }
@@ -375,30 +364,30 @@ DECLARE_XBOXKRNL_EXPORT1(KeSetAffinityThread, kThreading, kImplemented);
 
 dword_result_t KeQueryBasePriorityThread_entry(
     pointer_t<X_KTHREAD> thread_ptr) {
-  int32_t priority = 0;
+  int32_t increment = 0;
 
   auto thread = XObject::GetNativeObject<XThread>(kernel_state(), thread_ptr,
                                                   ThreadObject);
   if (thread) {
-    priority = thread->QueryPriority();
+    increment = thread->QueryBasePriority();
   }
 
-  return priority;
+  return increment;
 }
 DECLARE_XBOXKRNL_EXPORT1(KeQueryBasePriorityThread, kThreading, kImplemented);
 
 dword_result_t KeSetBasePriorityThread_entry(pointer_t<X_KTHREAD> thread_ptr,
                                              dword_t increment) {
-  int32_t prev_priority = 0;
+  int32_t previous_increment = 0;
   auto thread = XObject::GetNativeObject<XThread>(kernel_state(), thread_ptr,
                                                   ThreadObject);
 
   if (thread) {
-    prev_priority = thread->QueryPriority();
-    thread->SetPriority(increment);
+    previous_increment =
+        thread->SetBasePriority(static_cast<int32_t>(uint32_t(increment)));
   }
 
-  return prev_priority;
+  return previous_increment;
 }
 DECLARE_XBOXKRNL_EXPORT1(KeSetBasePriorityThread, kThreading, kImplemented);
 
@@ -455,7 +444,9 @@ uint32_t KeDelayExecutionThread(uint32_t processor_mode, uint32_t alertable,
   XThread* thread = XThread::GetCurrentThread();
 
   if (alertable) {
-    X_STATUS stat = xeProcessUserApcs(ctx);
+    // 延迟开始前先投递挂起的 APC：内核 APC 不论请求的是哪种模式都投递，
+    // 用户 APC 只在用户模式的延迟里投递。
+    X_STATUS stat = xeDeliverApcs(ctx, processor_mode);
     if (stat == X_STATUS_USER_APC) {
       return stat;
     }
@@ -481,7 +472,7 @@ DECLARE_XBOXKRNL_EXPORT3(KeDelayExecutionThread, kThreading, kImplemented,
                          kBlocking, kHighFrequency);
 
 dword_result_t NtYieldExecution_entry() {
-  xe::threading::MaybeYield();
+  XThread::GetCurrentThread()->YieldExecution();
   return 0;
 }
 DECLARE_XBOXKRNL_EXPORT2(NtYieldExecution, kThreading, kImplemented,
@@ -933,7 +924,8 @@ dword_result_t NtSetTimerEx_entry(dword_t timer_handle, lpqword_t due_time_ptr,
                                   dword_t mode, lpvoid_t routine_arg,
                                   dword_t resume, dword_t period_ms,
                                   lpdword_t unk_zero) {
-  assert_true(mode == 1);
+  // 0 入内核 APC 链，1 入用户 APC 链（同 NtSetTimer 的 ApcMode）。
+  assert_true(mode == 0 || mode == 1);
   assert_true(!unk_zero);
 
   if (unk_zero) {
@@ -949,7 +941,8 @@ dword_result_t NtSetTimerEx_entry(dword_t timer_handle, lpqword_t due_time_ptr,
   if (timer) {
     result =
         timer->SetTimer(due_time, period_ms, routine_ptr.guest_address(),
-                        routine_arg.guest_address(), resume ? true : false);
+                        routine_arg.guest_address(), resume ? true : false,
+                        mode);
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
@@ -1403,10 +1396,12 @@ void xeKfLowerIrql(PPCContext* ctx, unsigned char new_irql) {
   if (new_irql > kpcr->current_irql) {
     XELOGE("KfLowerIrql : new_irql > kpcr->current_irql!");
   }
+  bool was_dispatch = kpcr->current_irql >= IRQL_DISPATCH;
   kpcr->current_irql = new_irql;
-  if (new_irql < 2) {
-    // the called function does a ton of other stuff including changing the
-    // irql and interrupt_related
+  if (was_dispatch && new_irql < IRQL_DISPATCH && XThread::IsInThread()) {
+    // 有线程停在这个 CPU 的 DISPATCH_LEVEL 上时，这个 CPU 上什么都不能
+    // 调度。降 IRQL 正是此期间变就绪、或时间片用完的线程拿到 CPU 的地方。
+    XThread::GetCurrentThread()->OnIrqlLowered();
   }
 }
 // irql is supposed to be per thread afaik...
@@ -1436,9 +1431,63 @@ dword_result_t KfRaiseIrql_entry(dword_t new_irql, const ppc_context_t& ctx) {
 
 DECLARE_XBOXKRNL_EXPORT2(KfRaiseIrql, kThreading, kImplemented, kHighFrequency);
 
+namespace {
+// 给宿主线程的私有 KPCR 在系统堆上占一块清零的 X_KPCR，返回 guest 地址
+// （失败为 0）。
+uint32_t AllocHostKpcr(KernelState* kernel_state) {
+  auto* memory = kernel_state->memory();
+  const uint32_t ptr = memory->SystemHeapAlloc(sizeof(X_KPCR));
+  if (!ptr) {
+    return 0;
+  }
+  auto* kpcr = memory->TranslateVirtual<X_KPCR*>(ptr);
+  std::memset(kpcr, 0, sizeof(X_KPCR));
+  kpcr->prcb_data.current_cpu = 0xFF;
+  return ptr;
+}
+}  // namespace
+
+// 宿主线程没有 ThreadState，却要往 guest 线程里入队 APC：入队要一份 guest
+// 上下文来翻译地址、给自旋锁记持有者、升降 IRQL。每个宿主线程用自己的
+// 一份，r13 指向内核状态私有的那个 KPCR。它不挂在任何线程上，CPU 号是
+// 0xFF：真线程和它争锁时走“不同 CPU”的让出分支，不会去等一个不存在的
+// 占有者让出时间片；升降 IRQL 也只改它自己那份。
+cpu::ppc::PPCContext* xeHostThreadContext(KernelState* kernel_state) {
+  thread_local cpu::ppc::PPCContext host_context;
+  uint32_t kpcr_ptr =
+      kernel_state->host_kpcr_ptr().load(std::memory_order_acquire);
+  if (!kpcr_ptr) {
+    const uint32_t fresh = AllocHostKpcr(kernel_state);
+    uint32_t expected = 0;
+    if (fresh &&
+        kernel_state->host_kpcr_ptr().compare_exchange_strong(
+            expected, fresh, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+      kpcr_ptr = fresh;
+    } else {
+      // 另一个宿主线程抢先分配了：用它那份，自己这块还回去。
+      kpcr_ptr = expected;
+      if (fresh) {
+        kernel_state->memory()->SystemHeapFree(fresh);
+      }
+    }
+  }
+  if (!kpcr_ptr) {
+    return nullptr;
+  }
+  // 每次都重新填：换过内核状态（读档）之后，旧值不能留在这份线程局部
+  // 的上下文里。
+  std::memset(&host_context, 0, sizeof(host_context));
+  host_context.kernel_state = kernel_state;
+  host_context.virtual_membase = kernel_state->memory()->virtual_membase();
+  host_context.r[13] = kpcr_ptr;
+  return &host_context;
+}
+
 uint32_t xeNtQueueApcThread(uint32_t thread_handle, uint32_t apc_routine,
                             uint32_t apc_routine_context, uint32_t arg1,
-                            uint32_t arg2, cpu::ppc::PPCContext* context) {
+                            uint32_t arg2, cpu::ppc::PPCContext* context,
+                            uint32_t apc_mode, bool internal_apc) {
   auto kernelstate = context->kernel_state;
   auto memory = kernelstate->memory();
   auto thread =
@@ -1454,8 +1503,10 @@ uint32_t xeNtQueueApcThread(uint32_t thread_handle, uint32_t apc_routine,
     return X_STATUS_NO_MEMORY;
   }
   XAPC* apc = context->TranslateVirtual<XAPC*>(apc_ptr);
-  xeKeInitializeApc(apc, thread->guest_object(), XAPC::kDummyKernelRoutine, 0,
-                    apc_routine, 1 /*user apc mode*/, apc_routine_context);
+  xeKeInitializeApc(apc, thread->guest_object(),
+                    internal_apc ? XAPC::kDummyKernelRoutineInternal
+                                 : XAPC::kDummyKernelRoutine,
+                    0, apc_routine, apc_mode, apc_routine_context);
 
   if (!xeKeInsertQueueApc(apc, arg1, arg2, 0, context)) {
     memory->SystemHeapFree(apc_ptr);
@@ -1475,10 +1526,11 @@ dword_result_t NtQueueApcThread_entry(dword_t thread_handle,
                             arg1, arg2, context);
 }
 
-X_STATUS xeProcessUserApcs(PPCContext* ctx) {
-  if (!ctx) {
-    ctx = cpu::ThreadState::Get()->context();
-  }
+// 跑等待线程两条 APC 链之一（0 内核，1 用户）里的 APC。|internal_only|
+// 时只跑 xenia 自己入队的，guest 代码入队的原样留着。有 APC 跑过就
+// 返回 X_STATUS_USER_APC。
+static X_STATUS ProcessApcList(PPCContext* ctx, unsigned apc_mode,
+                               bool internal_only) {
   X_STATUS alert_status = X_STATUS_SUCCESS;
   auto kpcr = ctx->TranslateVirtualGPR<X_KPCR*>(ctx->r[13]);
 
@@ -1487,7 +1539,7 @@ X_STATUS xeProcessUserApcs(PPCContext* ctx) {
   uint32_t unlocked_irql =
       xeKeKfAcquireSpinLock(ctx, &current_thread->apc_lock);
 
-  auto& user_apc_queue = current_thread->apc_lists[1];
+  auto& apc_queue = current_thread->apc_lists[apc_mode];
 
   // use guest stack for temporaries
   uint32_t old_stack_pointer = static_cast<uint32_t>(ctx->r[1]);
@@ -1495,11 +1547,23 @@ X_STATUS xeProcessUserApcs(PPCContext* ctx) {
   uint32_t scratch_address = old_stack_pointer - 16;
   ctx->r[1] = old_stack_pointer - 32;
 
-  while (!user_apc_queue.empty(ctx)) {
-    uint32_t apc_ptr = user_apc_queue.flink_ptr;
-
-    XAPC* apc = user_apc_queue.ListEntryObject(
-        ctx->TranslateVirtual<X_LIST_ENTRY*>(apc_ptr));
+  for (;;) {
+    // 这一轮可以跑的第一个 APC。
+    XAPC* apc = nullptr;
+    uint32_t apc_ptr = 0;
+    if (!apc_queue.empty(ctx)) {
+      for (auto&& entry : apc_queue.IterateForward(ctx)) {
+        if (!internal_only ||
+            entry.kernel_routine == XAPC::kDummyKernelRoutineInternal) {
+          apc = &entry;
+          apc_ptr = static_cast<uint32_t>(ctx->HostToGuestVirtual(&entry));
+          break;
+        }
+      }
+    }
+    if (!apc) {
+      break;
+    }
 
     uint8_t* scratch_ptr = ctx->TranslateVirtual(scratch_address);
     xe::store_and_swap<uint32_t>(scratch_ptr + 0, apc->normal_routine);
@@ -1511,7 +1575,8 @@ X_STATUS xeProcessUserApcs(PPCContext* ctx) {
 
     xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
     alert_status = X_STATUS_USER_APC;
-    if (apc->kernel_routine != XAPC::kDummyKernelRoutine) {
+    if (apc->kernel_routine != XAPC::kDummyKernelRoutine &&
+        apc->kernel_routine != XAPC::kDummyKernelRoutineInternal) {
       uint64_t kernel_args[] = {
           apc_ptr,
           scratch_address + 0,
@@ -1543,6 +1608,31 @@ X_STATUS xeProcessUserApcs(PPCContext* ctx) {
 
   xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
   return alert_status;
+}
+
+X_STATUS xeProcessUserApcs(PPCContext* ctx) {
+  if (!ctx) {
+    ctx = cpu::ThreadState::Get()->context();
+  }
+  return ProcessApcList(ctx, 1, false);
+}
+
+X_STATUS xeProcessKernelApcs(PPCContext* ctx) {
+  if (!ctx) {
+    ctx = cpu::ThreadState::Get()->context();
+  }
+  return ProcessApcList(ctx, 0, false);
+}
+
+X_STATUS xeDeliverApcs(PPCContext* ctx, uint32_t processor_mode) {
+  if (!ctx) {
+    ctx = cpu::ThreadState::Get()->context();
+  }
+  // 内核 APC 在任何等待模式下都跑，跑完等待继续。用户 APC 会结束等待，
+  // 但只限用户模式的等待：内核模式下 guest 代码入队的继续挂着，
+  // xenia 自己入队的（I/O 完成，在真机上是内核 APC）照跑。
+  ProcessApcList(ctx, 0, false);
+  return ProcessApcList(ctx, 1, processor_mode != 1);
 }
 
 static void YankApcList(PPCContext* ctx, X_KTHREAD* current_thread,
@@ -1678,7 +1768,30 @@ uint32_t xeKeInsertQueueApc(XAPC* apc, uint32_t arg1, uint32_t arg2,
 dword_result_t KeInsertQueueApc_entry(pointer_t<XAPC> apc, lpvoid_t arg1,
                                       lpvoid_t arg2, dword_t priority_increment,
                                       const ppc_context_t& context) {
-  return xeKeInsertQueueApc(apc, arg1, arg2, priority_increment, context);
+  uint32_t inserted =
+      xeKeInsertQueueApc(apc, arg1, arg2, priority_increment, context);
+  if (inserted && apc->apc_mode == 0) {
+    // 内核 APC 不会被可警醒等待拦住。排给调用线程自己且在 PASSIVE_LEVEL
+    // 上的，内核把控制交还之前就跑；排给别的线程的会打断那个线程正在
+    // 做的事（这里指它正待在里面的可警醒等待）。
+    auto kpcr = context->TranslateVirtualGPR<X_KPCR*>(context->r[13]);
+    if (kpcr->prcb_data.current_thread == uint32_t(apc->thread_ptr)) {
+      if (kpcr->current_irql == IRQL_PASSIVE) {
+        xeProcessKernelApcs(context);
+      }
+    } else {
+      auto threads = kernel_state()->object_table()->GetObjectsByType<XThread>(
+          XObject::Type::Thread);
+      for (auto& thread : threads) {
+        if (thread->guest_object() == uint32_t(apc->thread_ptr)) {
+          // 空操作，只是为了唤醒一个睡在可警醒等待里的线程
+          thread->thread()->QueueUserCallback([]() {});
+          break;
+        }
+      }
+    }
+  }
+  return inserted;
 }
 DECLARE_XBOXKRNL_EXPORT1(KeInsertQueueApc, kThreading, kImplemented);
 
@@ -1719,6 +1832,12 @@ DECLARE_XBOXKRNL_EXPORT2(KeInitializeDpc, kThreading, kImplemented, kSketchy);
 
 dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
                                       dword_t arg2) {
+  // KDPC 的第 2 个字节是“已入队”标志，不是 CPU 号：它非零时内核不碰
+  // 这个 DPC，KeInsertQueueDpc 返回 0。
+  if (dpc->selected_cpu_number) {
+    return 0;
+  }
+  dpc->selected_cpu_number = 1;
   uint32_t list_entry_ptr = dpc.guest_address() + 4;
 
   // Lock dispatcher.
@@ -1730,6 +1849,9 @@ dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
   dpc->arg2 = (uint32_t)arg2;
 
   dpc_list->Insert(list_entry_ptr);
+  // 跑之前先出队，同内核派发它时一样：例程可能把自己的 DPC 再排进去。
+  dpc_list->Remove(list_entry_ptr);
+  dpc->selected_cpu_number = 0;
 
   // Dispatch the DPC inline on the calling thread.  On real hardware DPCs
   // are deferred to DISPATCH_IRQL on the target processor, but DPC routines
@@ -1776,6 +1898,11 @@ dword_result_t KeRemoveQueueDpc_entry(pointer_t<XDPC> dpc) {
 
   auto global_lock = xe::global_critical_region::AcquireDirect();
   auto dpc_list = kernel_state()->dpc_list();
+  // 原先在队列里则为 1（这次调用之后就不在了），同真机。
+  if (dpc->selected_cpu_number) {
+    dpc->selected_cpu_number = 0;
+    result = true;
+  }
   if (dpc_list->IsQueued(list_entry_ptr)) {
     dpc_list->Remove(list_entry_ptr);
     result = true;

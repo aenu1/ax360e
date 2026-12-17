@@ -231,6 +231,10 @@ class XmaContext {
     is_enabled_.store(is_enabled, std::memory_order_release);
   }
 
+  // 这个上下文的“解码完成”事件；没有时为空。
+  xe::threading::Event* work_completion_event() const {
+    return work_completion_event_.get();
+  }
   // Signals that the worker has finished processing this context after a kick.
   void SignalWorkDone() {
     if (work_completion_event_) {

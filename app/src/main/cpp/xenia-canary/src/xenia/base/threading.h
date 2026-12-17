@@ -146,6 +146,11 @@ void NanoSleep(int64_t ns);
 // precision. Use only where wake-up jitter would miss a frame budget; the
 // spin costs CPU.
 void NanoSleepPrecise(int64_t ns);
+// 宿主 steady clock 的纳秒数（不会跳变）。
+uint64_t SteadyNowNs();
+// 睡到 steady clock 的 |deadline_ns| 时刻，精度同 NanoSleepPrecise。
+// 该时刻已过则立即返回。
+void SleepUntilPrecise(uint64_t deadline_ns);
 template <typename Rep, typename Period>
 void Sleep(std::chrono::duration<Rep, Period> duration) {
   Sleep(std::chrono::duration_cast<std::chrono::microseconds>(duration));
@@ -155,6 +160,8 @@ enum class SleepResult {
   kSuccess,
   kAlerted,
 };
+// 同 SleepUntilPrecise，但可警醒：投递 APC 会提前结束睡眠。
+SleepResult AlertableSleepUntilPrecise(uint64_t deadline_ns);
 // Sleeps the current thread for at least as long as the given duration.
 // The thread is put in an alertable state and may wake to dispatch user
 // callbacks. If this happens the sleep returns early with
@@ -250,6 +257,10 @@ class WaitHandle {
 WaitResult Wait(
     WaitHandle* wait_handle, bool is_alertable,
     std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+
+// 以纳秒超时等待，精度保持到 SleepUntilPrecise 的水平。
+WaitResult WaitPrecise(WaitHandle* wait_handle, bool is_alertable,
+                      int64_t timeout_ns);
 
 // Signals one object and waits on another object as a single operation.
 // Waits until the wait handle is in the signaled state, an alert triggers and
@@ -525,6 +536,12 @@ class Thread : public WaitHandle {
   // suspended via the posix signal mechanism. Used by the Android savestate
   // logic to tell whether a thread stopped in guest JIT code or in host code.
   virtual uint64_t suspended_interrupted_pc() const { return 0; }
+  // 同一次打断的 LR（x30）；不知道时为 0。
+  virtual uint64_t suspended_interrupted_lr() const { return 0; }
+  // 同一次打断的帧指针（x29）；不知道时为 0。
+  virtual uint64_t suspended_interrupted_fp() const { return 0; }
+  // 挂起信号处理函数跑过的次数；用来等一次挂起真的生效。
+  virtual uint32_t suspended_interrupt_seq() const { return 0; }
 #endif
 
  protected:

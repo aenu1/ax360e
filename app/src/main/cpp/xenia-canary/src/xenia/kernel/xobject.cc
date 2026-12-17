@@ -15,6 +15,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xtimer.h"
@@ -24,6 +25,7 @@
 #include "xenia/kernel/xnotifylistener.h"
 #include "xenia/kernel/xsemaphore.h"
 #include "xenia/kernel/xsymboliclink.h"
+#include "xenia/kernel/xscheduler.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
@@ -238,13 +240,44 @@ void XObject::SetAttributes(uint32_t obj_attributes_ptr) {
   }
 }
 
+// 受调度的 guest 线程在内核等待里阻塞时交出自己的 CPU。返回之后要
+// 置为就绪的线程；等待不受调度时返回空（宿主线程、调度器关闭，
+// 或没真正阻塞就返回的等待）。
+static XThread* BeginKernelWait(std::chrono::milliseconds timeout,
+                                XObject* object) {
+  if (!XThread::IsInThread()) {
+    return nullptr;
+  }
+  XThread* thread = XThread::GetCurrentThread();
+  if (!thread->SchedulerActive() || timeout == std::chrono::milliseconds(0)) {
+    return nullptr;
+  }
+  thread->kernel_state()->scheduler()->ThreadBlocked(thread, object);
+  return thread;
+}
+
+void XObject::NoteWake(int32_t increment) {
+  if (kernel_state_) {
+    kernel_state_->scheduler()->ThreadWaking(
+        XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr, this,
+        increment);
+  }
+}
+
+static void EndKernelWait(XThread* thread, int32_t increment) {
+  if (thread) {
+    thread->kernel_state()->scheduler()->ThreadReady(thread, increment);
+  }
+}
+
 uint32_t XObject::TimeoutTicksToMs(int64_t timeout_ticks) {
   if (timeout_ticks > 0) {
     // NetDll_WSAWaitForMultipleEvents provides timeout in form of MS.
     return (uint32_t)timeout_ticks;
   } else if (timeout_ticks < 0) {
-    // Relative time.
-    return (uint32_t)(-timeout_ticks / 10000);  // Ticks -> MS
+    // Relative time. The kernel wakes waiting threads on clock ticks, so a
+    // wait always lasts until the next tick boundary: asking for 1ms waits 2.
+    return (uint32_t)(-timeout_ticks / 10000) + 1;
   } else {
     return 0;
   }
@@ -276,19 +309,77 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
       opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
-  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(),
-                                       timeout_ms);
-
-  auto result =
-      xe::threading::Wait(wait_handle, alertable ? true : false, timeout_ms);
+  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(), timeout_ms);
+  // 立刻就满足的等待对 guest 调度器来说不算等待：既不交出 CPU 也不算
+  // 唤醒（不扣 quantum、不加优先级）——真机上线程同样没有阻塞。
+  xe::threading::WaitResult result = xe::threading::WaitResult::kTimeout;
+  XThread* waiting_thread = nullptr;
+  const bool alertable_wait = alertable ? true : false;
+  if (timeout_ms == std::chrono::milliseconds(0)) {
+    result = xe::threading::Wait(wait_handle, alertable_wait, timeout_ms);
+    if (result == xe::threading::WaitResult::kUserCallback &&
+        xboxkrnl::xeDeliverApcs(nullptr, processor_mode) != X_STATUS_USER_APC) {
+      // 这个等待模式没有可投递的东西。
+      result = xe::threading::WaitResult::kTimeout;
+    }
+  } else {
+    result = xe::threading::Wait(wait_handle, alertable_wait,
+                                 std::chrono::milliseconds(0));
+    if (result == xe::threading::WaitResult::kTimeout) {
+      const bool infinite = timeout_ms == std::chrono::milliseconds::max();
+      // 超时是这么多个时钟拍，正在走的这一拍算第一拍：在某一拍的末尾结束
+      // （真机实测）。
+      const uint64_t deadline_ns = infinite
+                                       ? 0
+                                       : Scheduler::TickDeadlineNs(
+                                             uint32_t(timeout_ms.count()));
+      for (;;) {
+        waiting_thread = BeginKernelWait(timeout_ms, this);
+        if (infinite) {
+          result =
+              xe::threading::Wait(wait_handle, alertable_wait, timeout_ms);
+        } else {
+          result = xe::threading::WaitPrecise(
+              wait_handle, alertable_wait,
+              int64_t(deadline_ns) - int64_t(xe::threading::SteadyNowNs()));
+        }
+        if (result != xe::threading::WaitResult::kUserCallback ||
+            !alertable_wait) {
+          break;
+        }
+        // 宿主警醒只说明可能有 APC 在等。内核 APC 现在跑、等待继续；用户 APC
+        // 结束等待，但只限用户模式的等待（同真机）。
+        EndKernelWait(waiting_thread, 0);
+        waiting_thread = nullptr;
+        if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
+            X_STATUS_USER_APC) {
+          return X_STATUS_USER_APC;
+        }
+        if (!infinite && xe::threading::SteadyNowNs() >= deadline_ns) {
+          return X_STATUS_TIMEOUT;
+        }
+        // 继续等：等超时的剩余部分，除非 APC 跑的时候对象已经被置了信号。
+        if (!infinite) {
+          timeout_ms = std::chrono::milliseconds(
+              (deadline_ns - xe::threading::SteadyNowNs() + 999999) / 1000000);
+        }
+        result = xe::threading::Wait(wait_handle, false,
+                                     std::chrono::milliseconds(0));
+        if (result == xe::threading::WaitResult::kTimeout) {
+          continue;
+        }
+        break;
+      }
+    }
+  }
 
   switch (result) {
     case xe::threading::WaitResult::kSuccess:
     case xe::threading::WaitResult::kUserCallback: {
-      auto current_thread = XThread::GetCurrentThread();
-      if (current_thread) {
-        current_thread->BoostOnWake(priority_increment());
-      }
+      EndKernelWait(waiting_thread,
+                    result == xe::threading::WaitResult::kSuccess
+                        ? int32_t(priority_increment())
+                        : 0);
       if (result == xe::threading::WaitResult::kSuccess) {
         WaitCallback();
         return X_STATUS_SUCCESS;
@@ -296,11 +387,12 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
       return X_STATUS_USER_APC;
     }
     case xe::threading::WaitResult::kTimeout:
-      xe::threading::MaybeYield();
+      EndKernelWait(waiting_thread, 0);
       return X_STATUS_TIMEOUT;
     default:
     case xe::threading::WaitResult::kAbandoned:
     case xe::threading::WaitResult::kFailed:
+      EndKernelWait(waiting_thread, 0);
       return X_STATUS_ABANDONED_WAIT_0;
   }
 }
@@ -312,12 +404,51 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
       opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
-  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(),
-                                       timeout_ms);
-
-  auto result = xe::threading::SignalAndWait(
-      signal_object->GetWaitHandle(), wait_object->GetWaitHandle(),
-      alertable ? true : false, timeout_ms);
+  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(), timeout_ms);
+  // 同 XObject::Wait：可警醒等待被警醒打断时投递 APC，然后接着等剩下的
+  // 时间。信号对象只在第一轮置一次信号，之后只剩等待本身。
+  const bool alertable_wait = alertable ? true : false;
+  const bool infinite = timeout_ms == std::chrono::milliseconds::max();
+  const uint64_t start_ns = xe::threading::SteadyNowNs();
+  const int64_t total_ns =
+      infinite ? 0 : int64_t(timeout_ms.count()) * 1000000;
+  XThread* waiting_thread = nullptr;
+  xe::threading::WaitResult result;
+  bool first = true;
+  for (;;) {
+    waiting_thread = BeginKernelWait(timeout_ms, nullptr);
+    if (first) {
+      first = false;
+      result = xe::threading::SignalAndWait(
+          signal_object->GetWaitHandle(), wait_object->GetWaitHandle(),
+          alertable_wait, timeout_ms);
+    } else {
+      result = xe::threading::Wait(wait_object->GetWaitHandle(),
+                                  alertable_wait, timeout_ms);
+    }
+    if (result != xe::threading::WaitResult::kUserCallback ||
+        !alertable_wait) {
+      break;
+    }
+    EndKernelWait(waiting_thread, 0);
+    waiting_thread = nullptr;
+    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
+        X_STATUS_USER_APC) {
+      return X_STATUS_USER_APC;
+    }
+    int64_t remaining_ns =
+        infinite ? 1
+                 : total_ns -
+                       (int64_t(xe::threading::SteadyNowNs()) -
+                        int64_t(start_ns));
+    if (remaining_ns <= 0) {
+      result = xe::threading::WaitResult::kTimeout;
+      break;
+    }
+    timeout_ms =
+        infinite ? std::chrono::milliseconds::max()
+                 : std::chrono::milliseconds((remaining_ns + 999999) / 1000000);
+  }
 
   switch (result) {
     case xe::threading::WaitResult::kSuccess:
@@ -326,6 +457,10 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
       if (current_thread) {
         current_thread->BoostOnWake(wait_object->priority_increment());
       }
+      EndKernelWait(waiting_thread,
+                    result == xe::threading::WaitResult::kSuccess
+                        ? int32_t(wait_object->priority_increment())
+                        : 0);
       if (result == xe::threading::WaitResult::kSuccess) {
         wait_object->WaitCallback();
         return X_STATUS_SUCCESS;
@@ -333,11 +468,12 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
       return X_STATUS_USER_APC;
     }
     case xe::threading::WaitResult::kTimeout:
-      xe::threading::MaybeYield();
+      EndKernelWait(waiting_thread, 0);
       return X_STATUS_TIMEOUT;
     default:
     case xe::threading::WaitResult::kAbandoned:
     case xe::threading::WaitResult::kFailed:
+      EndKernelWait(waiting_thread, 0);
       return X_STATUS_ABANDONED_WAIT_0;
   }
 }
@@ -357,14 +493,58 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
       opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
-  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(),
-                                       timeout_ms);
+  timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(), timeout_ms);
+  // 同 XObject::Wait：可警醒等待被警醒打断时投递 APC，然后接着等剩下的
+  // 时间。
+  const bool alertable_wait = alertable ? true : false;
+  const bool infinite = timeout_ms == std::chrono::milliseconds::max();
+  const uint64_t start_ns = xe::threading::SteadyNowNs();
+  const int64_t total_ns =
+      infinite ? 0 : int64_t(timeout_ms.count()) * 1000000;
+  const auto wait_once =
+      [&]() -> std::pair<xe::threading::WaitResult, size_t> {
+    if (wait_type) {
+      return xe::threading::WaitAny(wait_handles, count, alertable_wait,
+                                    timeout_ms);
+    }
+    return std::make_pair(
+        xe::threading::WaitAll(wait_handles, count, alertable_wait,
+                               timeout_ms),
+        size_t(0));
+  };
+  XThread* waiting_thread = nullptr;
+  std::pair<xe::threading::WaitResult, size_t> result;
+  for (;;) {
+    waiting_thread = BeginKernelWait(timeout_ms, nullptr);
+    result = wait_once();
+    if (result.first != xe::threading::WaitResult::kUserCallback ||
+        !alertable_wait) {
+      break;
+    }
+    EndKernelWait(waiting_thread, 0);
+    waiting_thread = nullptr;
+    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
+        X_STATUS_USER_APC) {
+      return X_STATUS_USER_APC;
+    }
+    int64_t remaining_ns =
+        infinite ? 1
+                 : total_ns -
+                       (int64_t(xe::threading::SteadyNowNs()) -
+                        int64_t(start_ns));
+    if (remaining_ns <= 0) {
+      result.first = xe::threading::WaitResult::kTimeout;
+      break;
+    }
+    timeout_ms = infinite
+                     ? std::chrono::milliseconds::max()
+                     : std::chrono::milliseconds((remaining_ns + 999999) /
+                                                 1000000);
+  }
 
   X_STATUS status;
   uint32_t boost_increment = 0;
   if (wait_type) {
-    auto result = xe::threading::WaitAny(wait_handles, count,
-                                         alertable ? true : false, timeout_ms);
     switch (result.first) {
       case xe::threading::WaitResult::kSuccess:
         objects[result.second]->WaitCallback();
@@ -387,9 +567,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
         break;
     }
   } else {
-    auto result = xe::threading::WaitAll(wait_handles, count,
-                                         alertable ? true : false, timeout_ms);
-    switch (result) {
+    switch (result.first) {
       case xe::threading::WaitResult::kSuccess:
         for (uint32_t i = 0; i < count; i++) {
           objects[i]->WaitCallback();
@@ -424,6 +602,9 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
       current_thread->BoostOnWake(boost_increment);
     }
   }
+  EndKernelWait(
+      waiting_thread,
+      status == X_STATUS_TIMEOUT ? 0 : int32_t(boost_increment));
   return status;
 }
 

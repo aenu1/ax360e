@@ -25,6 +25,7 @@
 #include "xenia/kernel/xmodule.h"
 #include "xenia/kernel/xnotifylistener.h"
 #include "xenia/kernel/xobject.h"
+#include "xenia/kernel/xscheduler.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/ui/imgui_host_notification.h"
 
@@ -66,6 +67,7 @@ KernelState::KernelState(Emulator* emulator)
   assert_null(shared_kernel_state_);
   shared_kernel_state_ = this;
   processor_ = emulator->processor();
+  scheduler_ = std::make_unique<Scheduler>(this);
   file_system_ = emulator->file_system();
   xam_state_ = std::make_unique<xam::XamState>(emulator, this);
   smc_ = std::make_unique<SystemManagementController>();
@@ -857,6 +859,7 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module,
         0,  // 0 for now, assume XexUnloadImage is like FreeLibrary
     };
     auto thread_state = XThread::GetCurrentThread()->thread_state();
+    XThread::NoPreemptScope no_preempt(XThread::GetCurrentThread());
     processor()->Execute(thread_state, module->entry_point(), args,
                          xe::countof(args));
   }
@@ -989,10 +992,12 @@ void KernelState::TerminateTitle() {
 void KernelState::RegisterThread(XThread* thread) {
   auto global_lock = global_critical_region_.Acquire();
   threads_by_id_[thread->thread_id()] = thread;
+  scheduler_->Register(thread);
 }
 
 void KernelState::UnregisterThread(XThread* thread) {
   auto global_lock = global_critical_region_.Acquire();
+  scheduler_->Unregister(thread);
   auto it = threads_by_id_.find(thread->thread_id());
   if (it != threads_by_id_.end()) {
     threads_by_id_.erase(it);
@@ -1008,6 +1013,7 @@ void KernelState::OnThreadExecute(XThread* thread) {
   // Call DllMain(DLL_THREAD_ATTACH) for each user module:
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
+  XThread::NoPreemptScope no_preempt(thread);
   for (auto user_module : user_modules_) {
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
@@ -1037,6 +1043,7 @@ void KernelState::OnThreadExit(XThread* thread) {
   // Call DllMain(DLL_THREAD_DETACH) for each user module:
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
+  XThread::NoPreemptScope no_preempt(thread);
   for (auto user_module : user_modules_) {
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
@@ -1398,12 +1405,14 @@ void KernelState::UpdateKeTimestampBundle() {
 
   // Every 20 ticks (~20ms), decay priority on running guest threads.
   // This simulates the Xenon decrementer-driven quantum expiration.
-  if (++quantum_timer_counter_ >= 20) {
-    quantum_timer_counter_ = 0;
-    auto global_lock = global_critical_region_.Acquire();
-    for (auto& [id, thread] : threads_by_id_) {
-      if (thread->is_running()) {
-        thread->CheckQuantumAndDecay();
+  if (!scheduler_->enabled()) {
+    if (++quantum_timer_counter_ >= 20) {
+      quantum_timer_counter_ = 0;
+      auto global_lock = global_critical_region_.Acquire();
+      for (auto& [id, thread] : threads_by_id_) {
+        if (thread->is_running()) {
+          thread->CheckQuantumAndDecay();
+        }
       }
     }
   }

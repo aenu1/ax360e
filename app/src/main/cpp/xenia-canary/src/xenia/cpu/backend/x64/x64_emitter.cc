@@ -235,13 +235,19 @@ bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
   // 热路径只是一次后端上下文加载 + 比较。位置在 sub(rsp) 之后,符合
   // X64CodeCache 生成的 unwind 模型(与体内其他 call 一致)。
   {
-    Xbyak::Label no_park;
+    Xbyak::Label no_park, do_park;
     mov(rax, GetBackendCtxPtr(
                  offsetof(X64BackendContext, savestate_park_flag_addr)));
     test(rax, rax);
     jz(no_park, CodeGenerator::T_NEAR);
     cmp(dword[rax], 0);
-    je(no_park, CodeGenerator::T_NEAR);
+    jne(do_park, CodeGenerator::T_NEAR);
+    // 同一个点也服务于 guest 调度器：旗标置位即要求这个线程在继续执行
+    // 任何 guest 代码之前先报到。
+    mov(edx, GetBackendCtxPtr(offsetof(X64BackendContext, sched_flag)));
+    test(edx, edx);
+    jz(no_park, CodeGenerator::T_NEAR);
+    L(do_park);
     // 记录重放 PC(本函数 guest 地址)与 park kind 2。
     mov(edx, 2);
     mov(GetBackendCtxPtr(offsetof(X64BackendContext, savestate_park_kind)),

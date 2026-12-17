@@ -196,7 +196,16 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
     // run guest code, e.g. the audio / command-processor threads).
     cbz(x16, no_park);
     ldr(w17, ptr(x16));
+    // 同一个点也服务于 guest 调度器：旗标置位即要求这个线程在继续执行
+    // 任何 guest 代码之前先报到。
+    Label do_park, check_sched;
+    cbz(w17, check_sched);
+    b(do_park);
+    L(check_sched);
+    ldr(w17, ptr(x19, static_cast<uint32_t>(
+                          offsetof(A64BackendContext, sched_flag))));
     cbz(w17, no_park);
+    L(do_park);
     // The park call must not corrupt ANY live guest state: at a
     // function entry x0-x7 hold the guest args (r3-r10), and the caller's
     // guest non-volatile vector values still live in v0-v31 (the callee has

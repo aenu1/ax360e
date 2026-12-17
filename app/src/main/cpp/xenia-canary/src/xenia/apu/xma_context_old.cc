@@ -96,6 +96,11 @@ bool XmaContextOld::Work() {
   }
   {
     std::lock_guard<xe_mutex> lock(lock_);
+    if (!is_enabled()) {
+      // 锁外检查之后、拿到锁之前，这次 kick 已被就地解码的线程处理掉了
+      // （见 XmaDecoder::WaitForContextWorkDone）。
+      return false;
+    }
     set_is_enabled(false);
 
     auto context_ptr = memory()->TranslateVirtual(guest_ptr());

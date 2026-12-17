@@ -19,10 +19,12 @@
 #include "xenia/base/platform.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
+#include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/xscheduler.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xobject.h"
 #if XE_PLATFORM_AX360E
@@ -486,6 +488,9 @@ X_STATUS XThread::Create() {
     current_xthread_tls_ = this;
     current_thread_ = this;
     cpu::ThreadState::Bind(this->thread_state());
+    if (guest_thread_) {
+      kernel_state()->scheduler()->ThreadAttached(this);
+    }
     running_ = true;
     Execute();
     running_ = false;
@@ -503,6 +508,11 @@ X_STATUS XThread::Create() {
     XELOGE("CreateThread failed");
     return X_STATUS_NO_MEMORY;
   }
+  // 缓存调度器会读的这个线程的后端上下文字段。
+  SchedBindBackendState();
+  if (creation_params_.creation_flags & X_CREATE_SUSPENDED) {
+    sched_.host_suspended = true;
+  }
 
   // Set the thread name based on host ID (for easier debugging).
   if (thread_name_.empty()) {
@@ -510,7 +520,9 @@ X_STATUS XThread::Create() {
   }
 
   if (creation_params_.creation_flags & 0x60) {
-    thread_->set_priority(creation_params_.creation_flags & 0x20 ? 1 : 0);
+    host_priority_ = creation_params_.creation_flags & 0x20 ? 1 : 0;
+    host_priority_set_ = true;
+    thread_->set_priority(host_priority_);
   }
 
   // Assign the newly created thread to the logical processor, and also set up
@@ -595,6 +607,9 @@ X_STATUS XThread::Exit(int exit_code) {
   xboxkrnl::xeKeKfReleaseSpinLock(cpu_context, &kprocess->thread_list_spinlock,
                                   old_irql);
 
+  if (auto* scheduler = kernel_state() ? kernel_state()->scheduler() : nullptr) {
+    scheduler->ThreadExit(this);
+  }
   kernel_state()->OnThreadExit(this);
 
   // Notify processor of our exit.
@@ -629,6 +644,9 @@ X_STATUS XThread::Terminate(int exit_code) {
   thread->header.signal_state = 1;
   thread->exit_status = exit_code;
 
+  if (auto* scheduler = kernel_state() ? kernel_state()->scheduler() : nullptr) {
+    scheduler->ThreadExit(this);
+  }
   // Notify processor of our exit.
   emulator()->processor()->OnThreadExit(thread_id_);
 
@@ -835,12 +853,26 @@ void XThread::LeaveCriticalRegion() {
 }
 
 void XThread::EnqueueApc(uint32_t normal_routine, uint32_t normal_context,
-                         uint32_t arg1, uint32_t arg2) {
-  // don't use thread_state_ -> context() ! we're not running on the thread
-  // we're enqueuing to
+                         uint32_t arg1, uint32_t arg2, uint32_t apc_mode,
+                         bool internal_apc) {
+  // 入队要借一份 guest 上下文：翻译地址，自旋锁记持有者、升降 IRQL。这里
+  // 跑的不一定是入队的目标线程，所以不能用 this 的上下文，借调用线程
+  // 自己的；调用方是没有 ThreadState 的宿主线程时（POSIX 上定时器回调
+  // 跑在定时器线程里，I/O 完成也可能在宿主线程上），用内核状态给宿主
+  // 线程备的那份。
+  auto* thread_state = cpu::ThreadState::Get();
+  cpu::ppc::PPCContext* context =
+      thread_state ? thread_state->context()
+                   : xboxkrnl::xeHostThreadContext(kernel_state());
+  if (!context) {
+    XELOGE("EnqueueApc: no guest context on a host thread, APC {:08X} "
+           "dropped",
+           normal_routine);
+    return;
+  }
   uint32_t success = xboxkrnl::xeNtQueueApcThread(
       this->handle(), normal_routine, normal_context, arg1, arg2,
-      cpu::ThreadState::Get()->context());
+      context, apc_mode, internal_apc);
 
   xenia_assert(success == X_STATUS_SUCCESS);
 }
@@ -876,23 +908,103 @@ static int32_t GuestPriorityToHost(int32_t guest_priority) {
   }
 }
 
-void XThread::SetPriority(int32_t increment) {
-  // Clamp to valid Xenon priority range.  Negative values can arrive via
-  // KeSetBasePriorityThread (signed offset from process base).
-  int32_t clamped = std::max(increment, 0);
+bool XThread::SchedulerActive() const {
+  auto* scheduler = Scheduler::current();
+  return scheduler && scheduler->enabled() && is_guest_thread();
+}
+
+int32_t XThread::SetPriority(int32_t new_priority) {
+  if (SchedulerActive()) {
+    return kernel_state()->scheduler()->SetPriority(this, new_priority);
+  }
+  // 不挂调度器时的退路：负值可能来自 KeSetBasePriorityThread
+  // （相对进程 base 的带符号偏移）。
+  int32_t clamped = std::max(new_priority, 0);
+  int32_t previous = priority_;
   if (is_guest_thread()) {
     guest_object<X_KTHREAD>()->priority = static_cast<uint8_t>(clamped);
   }
   priority_ = clamped;
   base_priority_ = clamped;
   quantum_start_ms_ = Clock::QueryHostUptimeMillis();
-  if (!cvars::ignore_thread_priorities) {
-    thread_->set_priority(GuestPriorityToHost(clamped));
+  UpdateHostPriority();
+  return previous;
+}
+
+int32_t XThread::QueryBasePriority() {
+  if (SchedulerActive()) {
+    return kernel_state()->scheduler()->QueryBasePriority(this);
+  }
+  // 不挂调度器时的退路：基优先级就是按 increment 本身存的。
+  return QueryPriority();
+}
+
+int32_t XThread::SetBasePriority(int32_t increment) {
+  if (SchedulerActive()) {
+    return kernel_state()->scheduler()->SetBasePriority(this, increment);
+  }
+  int32_t previous = QueryPriority();
+  SetPriority(increment);
+  return previous;
+}
+
+void XThread::UpdateHostPriority() {
+  if (!thread_ || cvars::ignore_thread_priorities) {
+    return;
+  }
+  int32_t host_priority = GuestPriorityToHost(priority_);
+  if (!host_priority_set_ || host_priority != host_priority_) {
+    host_priority_set_ = true;
+    host_priority_ = host_priority;
+    thread_->set_priority(host_priority);
+  }
+}
+
+void XThread::SchedBindBackendState() {
+  if (!kernel_state_ || !thread_state_) {
+    return;
+  }
+  auto* backend = kernel_state_->emulator()->processor()->backend();
+  void* context = thread_state_->context();
+  auto state = backend->savestate_thread(context);
+  host_call_depth_ = state.host_call_depth;
+  savestate_parked_ = state.parked;
+  park_kind_ = state.park_kind;
+  jit_flag_ = backend->guest_sched_flag(context);
+  auto* code_cache = backend->code_cache();
+  if (code_cache) {
+    jit_code_base_ = code_cache->execute_base_address();
+    jit_code_size_ = code_cache->total_size();
+  }
+  if (pcr_address_) {
+    pcr_ = memory()->TranslateVirtual<X_KPCR*>(pcr_address_);
+  }
+}
+
+bool XThread::SavestateFreezeActive() const {
+  return kernel_state_ && xe::kernel::SavestateFreezeActive(kernel_state_);
+}
+
+void XThread::YieldExecution() {
+  if (SchedulerActive()) {
+    kernel_state()->scheduler()->ThreadYield(this);
+  } else {
+    xe::threading::MaybeYield();
+  }
+}
+
+void XThread::OnIrqlLowered() {
+  if (SchedulerActive()) {
+    kernel_state()->scheduler()->IrqlLowered(this);
   }
 }
 
 void XThread::CheckQuantumAndDecay() {
   if (cvars::ignore_thread_priorities) {
+    return;
+  }
+  if (SchedulerActive()) {
+    // 调度器的时钟拍按线程真正在跑的时间记账。
     return;
   }
   // Real-time threads (current priority >= 0x12) don't decay on Xenon.
@@ -936,6 +1048,10 @@ void XThread::CheckQuantumAndDecay() {
 
 void XThread::BoostOnWake(int32_t increment) {
   if (cvars::ignore_thread_priorities) {
+    return;
+  }
+  if (SchedulerActive()) {
+    // 由调度器在线程变为就绪时施加。
     return;
   }
 
@@ -1011,6 +1127,9 @@ void XThread::SetActiveCpu(uint8_t cpu_index) {
     X_KTHREAD& thread_object =
         *memory()->TranslateVirtual<X_KTHREAD*>(guest_object());
     thread_object.current_cpu = cpu_index;
+    if (auto* scheduler = kernel_state() ? kernel_state()->scheduler() : nullptr) {
+      scheduler->SetCpu(this, cpu_index);
+    }
   }
 
   if (xe::threading::logical_processor_count() >= 6) {
@@ -1057,66 +1176,45 @@ uint32_t XThread::start_address() {
 }
 
 X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
-  auto guest_thread = guest_object<X_KTHREAD>();
-  uint32_t unused_host_suspend_count = 0;
-
-#if XE_PLATFORM_WIN32
-  // (Windows 修复) 与 posix 分支一致:读档恢复出的"已终止"线程没有宿主
-  // 线程(XThread::Restore 对 !is_running 的线程不创建 thread_),无判空
-  // 直接解引用会 AV —— 实测读档后 DW 主线程 NtResumeThread 一个存档时
-  // 已退出的 worker,顶层异常过滤器弹 "Unhandled Exception in Xenia"。
-  // 按 NT 语义返回 SUSPEND_COUNT_EXCEEDED,无副作用。
+  // 从存档恢复出来时已终止的线程根本没有宿主线程。真正的 NT 语义：
+  // 恢复已终止的线程会失败，且没有副作用。
   if (!thread_) {
     if (out_suspend_count) {
       *out_suspend_count = 0;
     }
     return X_STATUS_SUSPEND_COUNT_EXCEEDED;
   }
-  uint8_t previous_suspend_count =
-      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count)
-          ->fetch_sub(1);
+  X_KTHREAD* guest_thread = guest_object<X_KTHREAD>();
+  auto* count =
+      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
+  uint8_t previous = count->load(std::memory_order_acquire);
+  if (previous == 0) {
+    if (out_suspend_count) {
+      *out_suspend_count = 0;
+    }
+    return X_STATUS_SUSPEND_COUNT_EXCEEDED;
+  }
+  uint8_t expected = previous;
+  count->compare_exchange_strong(expected, uint8_t(previous - 1));
   if (out_suspend_count) {
-    *out_suspend_count = previous_suspend_count;
+    *out_suspend_count = previous;
   }
-
-  if (thread_->Resume(&unused_host_suspend_count)) {
+  if (previous != 1) {
     return X_STATUS_SUCCESS;
-  } else {
-    return X_STATUS_UNSUCCESSFUL;
   }
-#else
-  // A thread restored from a savestate as already-terminated has no
-  // host thread at all. Real NT semantics: resuming a terminated thread
-  // fails without side effects - and touching thread_/suspend_mutex_ here
-  // wedges the caller (observed: DW main thread parked forever in
-  // NtResumeThread on a dead-restored worker after loading a savestate).
-  if (!thread_) {
-    if (out_suspend_count) {
-      *out_suspend_count = 0;
-    }
-    return X_STATUS_SUSPEND_COUNT_EXCEEDED;
-  }
-  // Use mutex to protect suspend_count access and coordinate with SelfSuspend.
-  bool should_resume_host = false;
   {
     std::lock_guard<std::mutex> lock(suspend_mutex_);
-    uint8_t previous = guest_thread->suspend_count;
-    if (previous > 0) {
-      guest_thread->suspend_count--;
-    }
-    if (out_suspend_count) {
-      *out_suspend_count = previous;
-    }
-    should_resume_host = (guest_thread->suspend_count == 0);
     suspend_cv_.notify_all();
   }
-
-  // Try to resume host thread if fully resumed (for non-self-suspended case).
-  if (should_resume_host) {
+  if (SchedulerActive()) {
+    kernel_state()->scheduler()->GuestResumed(this);
+  }
+  if (sched_.host_suspended) {
+    sched_.host_suspended = false;
+    uint32_t unused_host_suspend_count = 0;
     thread_->Resume(&unused_host_suspend_count);
   }
   return X_STATUS_SUCCESS;
-#endif
 }
 
 X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
@@ -1138,8 +1236,6 @@ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
   if (out_suspend_count) {
     *out_suspend_count = previous_suspend_count;
   }
-  // If we are suspending ourselves, we can't hold the lock.
-  uint32_t unused_host_suspend_count = 0;
 
   // If we had suspend count wrap around and go back to 0 then thread is not
   // suspended.
@@ -1147,21 +1243,49 @@ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
     return X_STATUS_SUCCESS;
   }
 
-  if (thread_->Suspend(&unused_host_suspend_count)) {
-    return X_STATUS_SUCCESS;
-  } else {
-    return X_STATUS_UNSUCCESSFUL;
+  if (SchedulerActive()) {
+    if (IsInThread(this)) {
+      // 就地挂起宿主线程会让它的 CPU 一直被锁着；有了调度器之后，
+      // 那个 CPU 上的其它线程也跟着锁死。
+      SuspendSelf();
+      return X_STATUS_SUCCESS;
+    }
+    if (kernel_state()->scheduler()->GuestSuspend(this)) {
+      return X_STATUS_SUCCESS;
+    }
+  }
+
+  uint32_t unused_host_suspend_count = 0;
+  sched_.host_suspended = true;
+  thread_->Suspend(&unused_host_suspend_count);
+  return X_STATUS_SUCCESS;
+}
+
+void XThread::SuspendSelf() {
+  X_KTHREAD* guest_thread = guest_object<X_KTHREAD>();
+  bool scheduled = SchedulerActive();
+  if (scheduled) {
+    kernel_state()->scheduler()->ThreadBlocked(this);
+  }
+  {
+    std::unique_lock<std::mutex> lock(suspend_mutex_);
+    suspend_cv_.wait(lock, [guest_thread]() { return guest_thread->suspend_count == 0; });
+  }
+  if (scheduled) {
+    kernel_state()->scheduler()->ThreadReady(this, 0);
   }
 }
 
 #if !XE_PLATFORM_WIN32
 uint32_t XThread::SelfSuspend() {
   auto guest_thread = guest_object<X_KTHREAD>();
-  std::unique_lock<std::mutex> lock(suspend_mutex_);
-  uint32_t previous = guest_thread->suspend_count;
-  guest_thread->suspend_count++;
-  suspend_cv_.wait(
-      lock, [guest_thread]() { return guest_thread->suspend_count == 0; });
+  uint32_t previous;
+  {
+    std::unique_lock<std::mutex> lock(suspend_mutex_);
+    previous = guest_thread->suspend_count;
+    guest_thread->suspend_count++;
+  }
+  SuspendSelf();
   return previous;
 }
 #endif  // !XE_PLATFORM_WIN32
@@ -1176,10 +1300,26 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
     assert_always();
     timeout_ms = 0;
   } else if (timeout_ticks < 0) {
-    // Relative time.
-    timeout_ms = uint32_t(-timeout_ticks / 10000);  // Ticks -> MS
+    // Relative time. The kernel wakes the thread on a clock tick, so a delay
+    // always lasts until the next tick boundary: 1ms asks for 2ms.
+    timeout_ms = uint32_t(-timeout_ticks / 10000) + 1;
   } else {
     timeout_ms = 0;
+  }
+
+  bool scheduled = SchedulerActive();
+  if (timeout_ms == 0) {
+    // 零超时就是把这个 CPU 交给下一个线程。
+    if (alertable) {
+      auto result = xe::threading::AlertableSleep(std::chrono::milliseconds(0));
+      if (result == xe::threading::SleepResult::kAlerted &&
+          xboxkrnl::xeDeliverApcs(thread_state_->context(), processor_mode) ==
+              X_STATUS_USER_APC) {
+        return X_STATUS_USER_APC;
+      }
+    }
+    YieldExecution();
+    return X_STATUS_SUCCESS;
   }
 
   timeout_ms = Clock::ScaleGuestDurationMillis(timeout_ms);
@@ -1188,7 +1328,7 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
   // before the pause. During the grace window treat the delay as expired
   // (one immediate wake-up); the guest clock keeps the game's sense of
   // time consistent. See xobject.h.
-  if (timeout_ms > 0 && consume_thaw_grace()) {
+  if (consume_thaw_grace()) {
     // One-shot per thread (see consume_thaw_grace): only the
     // FIRST delay after a thaw is fast-forwarded.
     const uint64_t grace_deadline = thaw_grace_deadline_host_ms.load(
@@ -1203,29 +1343,44 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
       }
     }
   }
+  if (timeout_ms == 0) {
+    YieldExecution();
+    return X_STATUS_SUCCESS;
+  }
+  // 延迟是这么多个时钟拍，正在走的这一拍算第一拍：在某一拍的末尾结束
+  // （真机实测）。
+  const uint64_t deadline_ns =
+      Scheduler::TickDeadlineNs(uint32_t(timeout_ms));
+  if (scheduled) {
+    kernel_state()->scheduler()->ThreadBlocked(this);
+  }
+  X_STATUS result = X_STATUS_SUCCESS;
   if (alertable) {
-    auto result =
-        xe::threading::AlertableSleep(std::chrono::milliseconds(timeout_ms));
-    switch (result) {
-      default:
-      case xe::threading::SleepResult::kSuccess:
-        return X_STATUS_SUCCESS;
-      case xe::threading::SleepResult::kAlerted:
+    while (xe::threading::AlertableSleepUntilPrecise(deadline_ns) ==
+           xe::threading::SleepResult::kAlerted) {
+      // 宿主警醒只说明可能有 APC 在等。内核 APC 现在跑、延迟继续；用户 APC
+      // 结束它，但只限以用户模式请求的延迟（同真机）。
+      if (scheduled) {
+        kernel_state()->scheduler()->ThreadReady(this, 0);
+      }
+      if (xboxkrnl::xeDeliverApcs(thread_state_->context(), processor_mode) ==
+          X_STATUS_USER_APC) {
         return X_STATUS_USER_APC;
+      }
+      if (xe::threading::SteadyNowNs() >= deadline_ns) {
+        return result;
+      }
+      if (scheduled) {
+        kernel_state()->scheduler()->ThreadBlocked(this);
+      }
     }
   } else {
-    if (timeout_ms == 0) {
-      if (priority_ <= xe::threading::ThreadPriority::kBelowNormal) {
-        xe::threading::NanoSleep(100);
-      } else {
-        xe::threading::MaybeYield();
-      }
-    } else {
-      xe::threading::Sleep(std::chrono::milliseconds(timeout_ms));
-    }
+    xe::threading::SleepUntilPrecise(deadline_ns);
   }
-
-  return X_STATUS_SUCCESS;
+  if (scheduled) {
+    kernel_state()->scheduler()->ThreadReady(this, 0);
+  }
+  return result;
 }
 
 struct ThreadSavedState {
@@ -1655,6 +1810,10 @@ object_ref<XThread> XThread::Restore(KernelState* kernel_state,
 
       current_xthread_tls_ = thread;
       current_thread_ = thread;
+      thread->SchedBindBackendState();
+      if (thread->is_guest_thread()) {
+        thread->kernel_state_->scheduler()->ThreadAttached(thread);
+      }
 
       // Acquire any mutants
       for (auto mutant : thread->pending_mutant_acquires_) {

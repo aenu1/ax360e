@@ -105,6 +105,8 @@ struct A64BackendContext {
   // Pointer to A64Backend::g_savestate_park_flag, cached so the per-function
   // entry park check is a cheap x19-relative load instead of a 64-bit mov.
   void* savestate_park_flag_addr;
+  // guest 调度器报到请求；见 Backend::guest_sched_flag。
+  std::atomic<uint32_t> sched_flag;
   uint64_t saved_gprs[7];                  // x22..x28
   alignas(16) uint8_t saved_vecs[28][16];  // v4..v31
 #endif
@@ -175,9 +177,23 @@ class A64Backend : public Backend {
   // generation and reaches SavestateParkHost after the thaw returns
   // immediately instead of stranding itself.
   static std::atomic<uint32_t> g_savestate_park_gen;
-  // Called by the guest-to-host thunk (with x0 = PPCContext*) when the park
-  // flag is set; marks the thread parked and suspends it until resumed.
+  // 停靠旗标或每线程调度器旗标置位时，JIT 在 guest 安全点上调用
+  // （x0 = PPCContext*）：把线程标记为已停靠并挂起它直到被恢复，
+  // 然后执行调度器报到。
   static void SavestateParkHost(void* raw_context, uint32_t seen_gen);
+  // 导出调用返回 guest 代码处的 guest 调度器报到。
+  static void SchedCheckHost(void* raw_context);
+  // 内核通过 Backend 接口读这几项。
+  std::atomic<uint32_t>* savestate_park_flag() override {
+    return &g_savestate_park_flag;
+  }
+  std::atomic<uint32_t>* savestate_park_gen() override {
+    return &g_savestate_park_gen;
+  }
+  std::atomic<uint32_t>* guest_sched_flag(void* guest_ctx) override {
+    return &BackendContextForGuestContext(guest_ctx)->sched_flag;
+  }
+  BackendSavestateThread savestate_thread(void* guest_ctx) override;
   // Maps a host LR captured at a guest-to-host transition back to the guest
   // PC to replay on restore; 0 if it cannot be resolved.
   uint32_t SavestateHostLrToGuestPc(uint64_t host_lr);

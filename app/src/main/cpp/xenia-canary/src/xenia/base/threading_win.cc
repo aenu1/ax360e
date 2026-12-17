@@ -169,7 +169,133 @@ void Sleep(std::chrono::microseconds duration) {
   }
 }
 
-void NanoSleepPrecise(int64_t ns) { NanoSleep(ns); }
+void NanoSleepPrecise(int64_t ns) {
+  SleepUntilPrecise(uint64_t(int64_t(SteadyNowNs()) + ns));
+}
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+namespace {
+
+// 精确睡眠的最后一小段忙等：高分辨率定时器几十微秒内就会唤醒。
+constexpr int64_t kPreciseSpinTailNs = 80000;
+// 没有这种定时器时，普通的宿主睡眠会晚到多至一个定时器周期，
+// 所以要多留这么多来忙等。
+constexpr int64_t kPreciseSleepMarginNs = 1000000;
+
+// 每个线程一个不受系统定时器周期约束的可等待定时器
+// （Windows 10 1803 及以后）；宿主没有则为空。
+HANDLE HighResTimer() {
+  static thread_local HANDLE timer = []() -> HANDLE {
+    HANDLE handle = CreateWaitableTimerExW(
+        nullptr, nullptr,
+        CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE);
+    return handle ? handle : INVALID_HANDLE_VALUE;
+  }();
+  return timer == INVALID_HANDLE_VALUE ? nullptr : timer;
+}
+
+bool ArmHighResTimer(HANDLE timer, int64_t timeout_ns) {
+  // 只有绝对到期时间能保持高分辨率：相对时间会被向上取整到系统定时器周期。
+  ULARGE_INTEGER due;
+  GetSystemTimeAsFileTime(reinterpret_cast<FILETIME*>(&due));
+  due.QuadPart += static_cast<uint64_t>(timeout_ns) / 100;
+  LARGE_INTEGER due_li;
+  due_li.QuadPart = static_cast<LONGLONG>(due.QuadPart);
+  return SetWaitableTimer(timer, &due_li, 0, nullptr, nullptr, FALSE) != 0;
+}
+
+void SpinUntil(uint64_t deadline_ns) {
+  while (int64_t(SteadyNowNs()) < int64_t(deadline_ns)) {
+    YieldProcessor();
+  }
+}
+
+// 一直睡到 |deadline_ns| 前的最后一刻。
+void SleepBulkUntil(uint64_t deadline_ns, bool alertable, bool* alerted) {
+  for (;;) {
+    const int64_t remaining = int64_t(deadline_ns) - int64_t(SteadyNowNs());
+    HANDLE timer = HighResTimer();
+    int64_t bulk = remaining - kPreciseSpinTailNs;
+    if (!timer) {
+      bulk -= kPreciseSleepMarginNs;
+    }
+    if (bulk <= 0) {
+      return;
+    }
+    if (timer && ArmHighResTimer(timer, bulk)) {
+      DWORD result = alertable ? WaitForSingleObjectEx(timer, INFINITE, TRUE)
+                               : WaitForSingleObject(timer, INFINITE);
+      if (result == WAIT_IO_COMPLETION) {
+        *alerted = true;
+        return;
+      }
+    } else {
+      // 相对时间，100ns 单位，向上取整。
+      int64_t delay = -((bulk + 99) / 100);
+      NtDelayExecutionPointer.invoke(0, &delay);
+    }
+  }
+}
+
+}  // namespace
+
+uint64_t SteadyNowNs() {
+  return uint64_t(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+void SleepUntilPrecise(uint64_t deadline_ns) {
+  bool alerted = false;
+  SleepBulkUntil(deadline_ns, false, &alerted);
+  SpinUntil(deadline_ns);
+}
+
+SleepResult AlertableSleepUntilPrecise(uint64_t deadline_ns) {
+  bool alerted = false;
+  SleepBulkUntil(deadline_ns, true, &alerted);
+  if (alerted) {
+    return SleepResult::kAlerted;
+  }
+  SpinUntil(deadline_ns);
+  return SleepResult::kSuccess;
+}
+
+WaitResult WaitPrecise(WaitHandle* wait_handle, bool is_alertable,
+                       int64_t timeout_ns) {
+  HANDLE handle = static_cast<HANDLE>(wait_handle->native_handle());
+  if (timeout_ns <= 0) {
+    return Wait(wait_handle, is_alertable, std::chrono::milliseconds(0));
+  }
+  HANDLE timer = HighResTimer();
+  if (!timer || !ArmHighResTimer(timer, timeout_ns)) {
+    return Wait(wait_handle, is_alertable,
+                std::chrono::milliseconds((timeout_ns + 999999) / 1000000));
+  }
+  // 定时器按系统时钟设定：万一系统时钟被往回拨，用单调时钟兜底限制等待。
+  const DWORD limit = DWORD((timeout_ns + 50000000) / 1000000);
+  HANDLE handles[2] = {handle, timer};
+  DWORD result = WaitForMultipleObjectsEx(2, handles, FALSE, limit,
+                                          is_alertable ? TRUE : FALSE);
+  switch (result) {
+    case WAIT_OBJECT_0:
+      return WaitResult::kSuccess;
+    case WAIT_OBJECT_0 + 1:
+    case WAIT_TIMEOUT:
+      return WaitResult::kTimeout;
+    case WAIT_ABANDONED_0:
+      return WaitResult::kAbandoned;
+    case WAIT_IO_COMPLETION:
+      return WaitResult::kUserCallback;
+    default:
+      return WaitResult::kFailed;
+  }
+}
 
 SleepResult AlertableSleep(std::chrono::microseconds duration) {
   if (SleepEx(static_cast<DWORD>(duration.count() / 1000), true) ==

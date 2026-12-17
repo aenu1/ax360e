@@ -31,7 +31,8 @@ class XTimer : public XObject {
   void Initialize(uint32_t timer_type);
 
   X_STATUS SetTimer(int64_t due_time, uint32_t period_ms, uint32_t routine,
-                    uint32_t routine_arg, bool resume);
+                    uint32_t routine_arg, bool resume,
+                    uint32_t apc_mode = 1);
   X_STATUS Cancel();
 
   // savestate support: without it timers are skipped on save and
@@ -50,6 +51,8 @@ class XTimer : public XObject {
   XThread* callback_thread_ = nullptr;
   uint32_t callback_routine_ = 0;
   uint32_t callback_routine_arg_ = 0;
+  // 回调进哪条 APC 链：0 内核，1 用户。
+  uint32_t callback_mode_ = 1;
 
   // Arming core shared by SetTimer and Restore; caller holds
   // timer_lock_ and has set callback_thread_.

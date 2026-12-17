@@ -1380,6 +1380,114 @@ bool PauseSubsystemsForSavestate(Emulator* emulator) {
 }
 
 #if XE_PLATFORM_AX360E
+// /proc/self/maps 的一次快照：把宿主地址写成“映射的文件名+文件内偏移”
+// （拿带符号的库离线就能对上函数），并判断一段地址此刻是否可读。存档
+// 诊断可能在别的线程被挂着时跑，所以不用 dladdr、pthread_getattr_np
+// 这些要等加载器锁的办法。
+class HostMemoryMap {
+ public:
+  HostMemoryMap() {
+    std::FILE* maps = std::fopen("/proc/self/maps", "r");
+    if (!maps) {
+      return;
+    }
+    char line[1024];
+    while (std::fgets(line, sizeof(line), maps)) {
+      Entry entry{};
+      unsigned long long start = 0, end = 0, offset = 0;
+      int path_start = 0;
+      if (std::sscanf(line, "%llx-%llx %7s %llx %x:%x %lu %n", &start, &end,
+                     entry.perms, &offset, &entry.dev_major, &entry.dev_minor,
+                     &entry.inode, &path_start) < 7) {
+        continue;
+      }
+      entry.start = start;
+      entry.end = end;
+      entry.offset = offset;
+      entry.readable = entry.perms[0] == 'r';
+      std::string path = path_start > 0 ? std::string(line + path_start) : "";
+      while (!path.empty() && (path.back() == '\n' || path.back() == '\r' ||
+                               path.back() == ' ')) {
+        path.pop_back();
+      }
+      const size_t slash = path.rfind('/');
+      entry.name = slash == std::string::npos ? path : path.substr(slash + 1);
+      entries_.push_back(entry);
+    }
+    std::fclose(maps);
+  }
+
+  std::string Describe(uint64_t address) const {
+    const Entry* entry = Find(address, 1);
+    if (!entry) {
+      return fmt::format("{:016X} (unmapped)", address);
+    }
+    return fmt::format("{}+{:X}", entry->name, address - entry->start +
+                                                 entry->offset);
+  }
+
+  // [address, address+size) 整段都能读。
+  bool Readable(uint64_t address, size_t size) const {
+    if (address > UINT64_MAX - size) {
+      return false;
+    }
+    return Find(address, size) != nullptr;
+  }
+
+ private:
+  struct Entry {
+    uint64_t start = 0;
+    uint64_t end = 0;
+    uint64_t offset = 0;
+    unsigned int dev_major = 0;
+    unsigned int dev_minor = 0;
+    unsigned long inode = 0;
+    char perms[8] = {0};
+    bool readable = false;
+    std::string name;
+  };
+
+  const Entry* Find(uint64_t address, size_t size) const {
+    for (const Entry& entry : entries_) {
+      if (address >= entry.start && address < entry.end) {
+        if (address + size <= entry.end && entry.readable) {
+          return &entry;
+        }
+        return nullptr;
+      }
+    }
+    return nullptr;
+  }
+
+  std::vector<Entry> entries_;
+};
+
+// 被挂起线程的宿主栈：从它被打断时的帧指针沿链取各层的返回地址（a64
+// 帧布局：[x29] 是上一层的 x29，[x29+8] 是返回地址），从里向外排。每一步
+// 都先确认那两个字节能读、指针只往栈顶方向走，链一断就停，所以读到
+// JIT 代码（没有帧指针）或坏链也不会出事。|frame_pointer| 是 0 时只返回
+// 空串。
+std::string HostBacktrace(const HostMemoryMap& map, uint64_t frame_pointer,
+                          size_t max_frames) {
+  std::string out;
+  uint64_t fp = frame_pointer;
+  for (size_t i = 0; i < max_frames; ++i) {
+    if (fp < 16 || (fp & 15) || !map.Readable(fp, 16)) {
+      break;
+    }
+    const uint64_t next_fp = *reinterpret_cast<const uint64_t*>(fp);
+    const uint64_t return_address = *reinterpret_cast<const uint64_t*>(fp + 8);
+    fmt::format_to(std::back_inserter(out), " <-{}",
+                   map.Describe(return_address));
+    // 单个栈帧不会超过 16MB；越界的“上一层”是坏链。
+    if (next_fp <= fp || next_fp - fp > (uint64_t(1) << 24)) {
+      break;
+    }
+    fp = next_fp;
+  }
+  return out;
+}
+
 void ThawGuestThreads(cpu::backend::a64::A64Backend* a64_backend,
                             kernel::KernelState* kernel_state,
                             FrozenThreads& frozen);
@@ -1470,23 +1578,35 @@ bool FreezeGuestThreads(cpu::backend::a64::A64Backend* a64_backend,
         // can see exactly which guest code is spinning.
         if (!parked && dbc->host_call_depth == 0) {
           auto* host_thread = thread->thread();
-          const uint64_t old_pc = host_thread->suspended_interrupted_pc();
-          host_thread->Suspend(nullptr);
+          const uint32_t old_seq = host_thread->suspended_interrupt_seq();
+          uint32_t previous_suspend_count = 0;
+          host_thread->Suspend(&previous_suspend_count);
           const auto diag_deadline = now() + std::chrono::seconds(2);
-          while (host_thread->suspended_interrupted_pc() == old_pc &&
+          while (previous_suspend_count == 0 &&
+                 host_thread->suspended_interrupt_seq() == old_seq &&
                  now() < diag_deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
           }
           const uint64_t host_pc = host_thread->suspended_interrupted_pc();
           const uint32_t guest_pc =
               a64_backend->SavestateHostLrToGuestPc(host_pc);
+          // 线程还挂着，现在沿它的帧指针链取宿主栈。
+          HostMemoryMap host_map;
+          const std::string host_stack = HostBacktrace(
+              host_map, host_thread->suspended_interrupted_fp(), 24);
           XELOGE(
-              "stuck thread {:08X} '{}' host_pc={:016X} "
-              "guest_pc={:08X} ctx_lr={:08X}",
-              thread->handle(), thread->name(), host_pc, guest_pc,
-              static_cast<uint32_t>(thread->thread_state()->context()->lr));
+              "stuck thread {:08X} '{}' host_pc={} host_lr={} "
+              "guest_pc={:08X} ctx_lr={:08X} host_stack={}",
+              thread->handle(), thread->name(), host_map.Describe(host_pc),
+              host_map.Describe(host_thread->suspended_interrupted_lr()),
+              guest_pc,
+              static_cast<uint32_t>(thread->thread_state()->context()->lr),
+              host_stack.empty() ? "(no frame chain)" : host_stack);
           host_thread->Resume(nullptr);
         }
+      }
+      if (kernel_state->scheduler()) {
+        kernel_state->scheduler()->DumpForDiagnostics("savestate park timeout");
       }
       AbortPark(threads);
       if (attempt + 1 < 6) {
@@ -1555,14 +1675,18 @@ bool FreezeGuestThreads(cpu::backend::a64::A64Backend* a64_backend,
         continue;
       }
       auto* host_thread = thread->thread();
-      const uint64_t old_pc = host_thread->suspended_interrupted_pc();
-      host_thread->Suspend(nullptr);
-      // Wait until the suspend signal handler actually ran (it records the
-      // interrupted PC), i.e. the thread is really frozen now.
-      const auto freeze_deadline = now() + std::chrono::seconds(2);
-      while (host_thread->suspended_interrupted_pc() == old_pc &&
-             now() < freeze_deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      // 等挂起信号处理函数真的跑过（线程确实停下来了）要比较这个序号：
+      // 线程两次冻结时多半停在同一个等待里，被打断的 PC 根本不会变，
+      // 拿 PC 比较的话每条线程都要白等到超时（读档因此多等二三十秒）。
+      const uint32_t old_seq = host_thread->suspended_interrupt_seq();
+      uint32_t previous_suspend_count = 0;
+      host_thread->Suspend(&previous_suspend_count);
+      if (previous_suspend_count == 0) {
+        const auto freeze_deadline = now() + std::chrono::seconds(2);
+        while (host_thread->suspended_interrupt_seq() == old_seq &&
+               now() < freeze_deadline) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
       }
       // Now the thread is frozen (or the wait timed out): re-check its spill
       // state. Only host-side freezes carry a valid register spill.
@@ -1972,6 +2096,9 @@ bool FreezeGuestThreadsGeneric(cpu::backend::Backend* backend,
             thread->handle(), thread->name(),
             st.parked && st.parked->load(std::memory_order_acquire),
             st.host_call_depth ? *st.host_call_depth : -1);
+      }
+      if (kernel_state->scheduler()) {
+        kernel_state->scheduler()->DumpForDiagnostics("savestate park timeout");
       }
       AbortParkGeneric(backend, threads);
       if (attempt + 1 < 6) {

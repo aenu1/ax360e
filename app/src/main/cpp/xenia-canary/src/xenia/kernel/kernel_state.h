@@ -49,6 +49,8 @@ namespace kernel {
 
 constexpr fourcc_t kKernelSaveSignature = make_fourcc("KRNL");
 
+class Scheduler;
+
 static constexpr const uint16_t kBaseKernelBuildVersion = 1888;
 
 // (?), used by KeGetCurrentProcessType
@@ -270,6 +272,11 @@ class KernelState {
   void UnregisterThread(XThread* thread);
   void OnThreadExecute(XThread* thread);
   void OnThreadExit(XThread* thread);
+  // guest 线程用的、按 guest CPU 划分的调度器。
+  Scheduler* scheduler() const { return scheduler_.get(); }
+  // 宿主线程入队 APC 时用的私有 KPCR 的 guest 地址（见
+  // xboxkrnl::xeHostThreadContext）；0 = 还没分配。
+  std::atomic<uint32_t>& host_kpcr_ptr() { return host_kpcr_ptr_; }
   object_ref<XThread> GetThreadByID(uint32_t thread_id);
   std::vector<uint32_t> GetAllThreadIDs();
 
@@ -369,6 +376,7 @@ class KernelState {
   util::ObjectTable object_table_;
   std::unordered_map<uint32_t, XThread*> threads_by_id_;
   std::vector<object_ref<XNotifyListener>> notify_listeners_;
+  std::unique_ptr<Scheduler> scheduler_;
   bool has_notified_startup_ = false;
   bool has_notified_live_startup_ = false;
   bool has_notified_xmp_startup_ = false;
@@ -380,6 +388,7 @@ class KernelState {
   uint32_t kernel_guest_globals_ = 0;
 
   std::atomic<bool> dispatch_thread_running_;
+  std::atomic<uint32_t> host_kpcr_ptr_{0};
   object_ref<XHostThread> dispatch_thread_;
   // Must be guarded by the global critical region.
   util::NativeList dpc_list_;

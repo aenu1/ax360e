@@ -27,7 +27,9 @@ function(xe_platform_sources target base_path)
   endif()
 
   # Glob all source files
-  file(${glob_mode} _all_sources    "${base_path}/*.h"
+  # CONFIGURE_DEPENDS: 上次配置之后新增的源文件（guest 调度器就是）会被
+  # 下一次构建收集到，而不只是在重新配置时。
+  file(${glob_mode} _all_sources CONFIGURE_DEPENDS    "${base_path}/*.h"
     "${base_path}/*.cc"
     "${base_path}/*.cpp"
     "${base_path}/*.c"

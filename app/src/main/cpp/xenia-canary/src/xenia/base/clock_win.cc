@@ -53,4 +53,23 @@ uint64_t Clock::QueryHostInterruptTime() {
   return *reinterpret_cast<uint64_t*>(KUserShared() +
                                       KUSER_SHARED_INTERRUPTTIME_OFFSET);
 }
+
+uint64_t Clock::QueryHostSystemTimePrecise() {
+  // GetSystemTimeAsFileTime 只在宿主定时器节拍上前进，读到的可能已经旧了
+  // 大半拍；这个不会（Windows 8 及以后）。
+  static const auto precise = [] {
+    auto kernel32 = GetModuleHandleW(L"kernel32.dll");
+    return kernel32
+               ? reinterpret_cast<void(WINAPI*)(LPFILETIME)>(
+                     GetProcAddress(kernel32, "GetSystemTimePreciseAsFileTime"))
+               : nullptr;
+  }();
+  FILETIME t;
+  if (precise) {
+    precise(&t);
+  } else {
+    GetSystemTimeAsFileTime(&t);
+  }
+  return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+}
 }  // namespace xe

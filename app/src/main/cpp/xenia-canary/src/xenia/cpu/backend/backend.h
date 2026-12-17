@@ -38,6 +38,23 @@ struct GuestPseudoStackTrace {
                             // MAX_GUEST_PSEUDO_STACKTRACE_ENTRIES entries.
   uint32_t return_addrs[MAX_GUEST_PSEUDO_STACKTRACE_ENTRIES];
 };
+// JIT 为一个 guest 线程回调内核的原因。
+enum class GuestHookReason : uint32_t {
+  // 在 guest 安全点（函数入口、导出调用入口或返回）发现该线程的
+  // 调度器旗标置位。
+  kSchedCheck = 0,
+  // 线程正要为 savestate 冻结停靠自己。
+  kFreezePark = 1,
+  // 线程从那次停靠被恢复。
+  kFreezeResume = 2,
+};
+using GuestHook = void (*)(void* guest_ctx, uint32_t reason);
+
+// JIT 为 guest 线程调用的宿主回调（见 GuestHookReason）。由内核安装；
+// 冻结类原因只会在它装好之后给出，且从不给后端不调度的线程。
+void SetGuestHook(GuestHook hook);
+void RunGuestHook(void* guest_ctx, uint32_t reason);
+
 class Assembler;
 class CodeCache;
 using GuestTrampolineProc = void (*)(ppc::PPCContext* context, void* userarg1,
@@ -81,6 +98,11 @@ class Backend {
   }
   // 允许该 guest 线程停靠(设置 park_flag_addr;宿主 worker 保持 null)。
   virtual void savestate_thread_set_parkable(void* guest_ctx) {}
+  // JIT 在 guest 安全点检查的每线程字：非零就调用 guest 安全点钩子。
+  // 没有安全点的后端里为空。
+  virtual std::atomic<uint32_t>* guest_sched_flag(void* guest_ctx) {
+    return nullptr;
+  }
   // 把 thunk 捕获的宿主返回地址映射回 guest PC(0 = 无法解析)。
   virtual uint32_t savestate_host_lr_to_guest_pc(uint64_t host_lr) {
     return 0;

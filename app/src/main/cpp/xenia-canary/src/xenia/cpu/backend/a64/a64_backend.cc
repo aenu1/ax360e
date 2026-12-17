@@ -335,11 +335,18 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunk() {
     str(w10,
         ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
                                                savestate_park_kind))));
-    // Park request: suspend ourselves at this safe transition point.
+    // 停靠请求：在这个安全的过渡点上把自己挂起。guest 调度器旗标置位时
+    // 也是在同一点请求报到。
     mov(x9, reinterpret_cast<uint64_t>(&A64Backend::g_savestate_park_flag));
     ldr(w10, ptr(x9));
-    Xbyak_aarch64::Label no_park;
+    Xbyak_aarch64::Label no_park, do_park, check_sched;
+    cbz(w10, check_sched);
+    b(do_park);
+    L(check_sched);
+    ldr(w10,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext, sched_flag))));
     cbz(w10, no_park);
+    L(do_park);
     // The park call is a C call: it clobbers every caller-saved
     // register AND the guest-allocated callee-saved state must survive for
     // the pause/resume path (unlike a restore, execution continues right
@@ -423,6 +430,38 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunk() {
   str(w10,
       ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext,
                                              host_call_depth))));
+
+  // 导出调用返回 guest 代码处的 guest 调度器报到（这个线程的 guest CPU
+  // 有待交接）。x19/x20 是被调用者保存的寄存器；这里除返回值寄存器
+  // （x0 / v0）外易失寄存器都已经没用了，所以只把这两个存起来再调用。
+  {
+    Xbyak_aarch64::Label no_check;
+    ldr(x16,
+        ptr(x19, static_cast<int32_t>(
+                    offsetof(A64BackendContext, savestate_park_flag_addr))));
+    cbz(x16, no_check);
+    ldr(w17,
+        ptr(x19, static_cast<int32_t>(offsetof(A64BackendContext, sched_flag))));
+    cbz(w17, no_check);
+    mov(w17, 3);
+    str(w17,
+        ptr(x19, static_cast<int32_t>(
+                    offsetof(A64BackendContext, savestate_park_kind))));
+    sub(sp, sp, 32);
+    str(x0, ptr(sp, 0));
+    str(q0, ptr(sp, 16));
+    mov(x0, x20);  // PPCContext*
+    mov(x16, reinterpret_cast<uint64_t>(&A64Backend::SchedCheckHost));
+    blr(x16);
+    ldr(x0, ptr(sp, 0));
+    ldr(q0, ptr(sp, 16));
+    add(sp, sp, 32);
+    // host 调用可能改 FPCR：把 guest 的标量模式恢复回去。
+    ldr(w11,
+        ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext, fpcr_fpu))));
+    msr(3, 3, 4, 4, 0, x11);
+    L(no_check);
+  }
 #endif
 
   code_offsets.epilog = getSize();
@@ -900,6 +939,7 @@ void A64Backend::InitializeBackendContext(void* ctx) {
   // that run guest code (audio / command-processor workers) must never park,
   // because the savestate freeze only tracks and thaws guest threads.
   a64_ctx->savestate_park_flag_addr = nullptr;
+  a64_ctx->sched_flag.store(0, std::memory_order_relaxed);
 #endif
 
   // Allocate stackpoints for longjmp detection.
@@ -1082,23 +1122,51 @@ std::atomic<uint32_t> A64Backend::g_savestate_park_flag{0};
 std::atomic<uint32_t> A64Backend::g_savestate_park_gen{0};
 
 void A64Backend::SavestateParkHost(void* raw_context, uint32_t seen_gen) {
-  // Close the flag TOCTOU: if the freeze that this thread saw has
-  // already been thawed (flag clear, or a newer generation is active), do
-  // not suspend - nobody would come back to wake us.
-  if (g_savestate_park_flag.load(std::memory_order_acquire) == 0 ||
-      g_savestate_park_gen.load(std::memory_order_acquire) != seen_gen) {
-    return;
-  }
   auto* bc = reinterpret_cast<A64BackendContext*>(
       reinterpret_cast<intptr_t>(raw_context) -
       static_cast<intptr_t>(sizeof(A64BackendContext)));
-  bc->savestate_parked.store(1, std::memory_order_release);
-  auto* thread = xe::threading::Thread::GetCurrentThread();
-  if (thread) {
-    thread->Suspend(nullptr);
+  // 堵住读旗标与挂起之间的窗口：如果本线程看到的这次冻结已经被解冻
+  // （旗标清零，或已经换代），就不能自挂起——没有人会回来唤醒它。
+  if (g_savestate_park_flag.load(std::memory_order_acquire) != 0 &&
+      g_savestate_park_gen.load(std::memory_order_acquire) == seen_gen) {
+    bc->savestate_parked.store(1, std::memory_order_release);
+    // guest 调度器把这个线程的 CPU 让给下一个线程，好让那个线程到达
+    // 它自己的停靠点。
+    RunGuestHook(raw_context, static_cast<uint32_t>(GuestHookReason::kFreezePark));
+    auto* thread = xe::threading::Thread::GetCurrentThread();
+    if (thread) {
+      thread->Suspend(nullptr);
+    }
+    // 被 savestate 解冻路径重新唤醒。
+    bc->savestate_parked.store(0, std::memory_order_release);
+    RunGuestHook(raw_context, static_cast<uint32_t>(GuestHookReason::kFreezeResume));
   }
-  // Woken again by the savestate thaw path.
-  bc->savestate_parked.store(0, std::memory_order_release);
+  // 可能同时还有一次调度器报到在等着（包括解冻之前留下的那次）。
+  if (bc->sched_flag.load(std::memory_order_acquire) != 0) {
+    RunGuestHook(raw_context, static_cast<uint32_t>(
+      GuestHookReason::kSchedCheck));
+  }
+}
+
+void A64Backend::SchedCheckHost(void* raw_context) {
+  RunGuestHook(raw_context, static_cast<uint32_t>(
+      GuestHookReason::kSchedCheck));
+}
+
+BackendSavestateThread A64Backend::savestate_thread(void* guest_ctx) {
+  auto* bc = BackendContextForGuestContext(guest_ctx);
+  BackendSavestateThread t;
+  t.parked = &bc->savestate_parked;
+  t.host_call_depth = &bc->host_call_depth;
+  t.park_kind = &bc->savestate_park_kind;
+  t.replay_pc = &bc->savestate_replay_pc;
+  t.saved_host_lr = &bc->saved_host_lr;
+  t.park_flag_addr = &bc->savestate_park_flag_addr;
+  t.restore_pending = &bc->savestate_restore_pending;
+  t.saved_gprs = bc->saved_gprs;
+  t.saved_vecs = &bc->saved_vecs[0][0];
+  t.saved_vec_count = 28;
+  return t;
 }
 
 uint32_t A64Backend::SavestateHostLrToGuestPc(uint64_t host_lr) {

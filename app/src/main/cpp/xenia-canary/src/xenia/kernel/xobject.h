@@ -253,6 +253,10 @@ class XObject {
   void set_priority_increment(uint32_t inc) { priority_increment_ = inc; }
 
  protected:
+  // 告诉 guest 调度器这个对象正以 |increment| 被置信号：等在它上面、
+  // 醒来后优先级更高的线程会抢占调用线程。
+  void NoteWake(int32_t increment);
+
   bool SaveObject(ByteStream* stream);
   bool RestoreObject(ByteStream* stream);
 

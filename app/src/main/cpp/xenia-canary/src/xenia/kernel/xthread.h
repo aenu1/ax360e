@@ -14,8 +14,8 @@
 #include <string>
 
 #include "xenia/base/mutex.h"
-#if !XE_PLATFORM_WIN32
 #include <condition_variable>
+#if !XE_PLATFORM_WIN32
 #include <csignal>
 #include <mutex>
 #endif
@@ -29,6 +29,7 @@
 #include "xenia/kernel/util/xfiletime.h"
 #include "xenia/kernel/xmutant.h"
 #include "xenia/kernel/xobject.h"
+#include "xenia/kernel/xscheduler.h"
 #include "xenia/xbox.h"
 
 namespace xe {
@@ -86,6 +87,8 @@ struct XAPC {
   static constexpr uint32_t kSize = 40;
   static constexpr uint32_t kDummyKernelRoutine = 0xF00DFF00;
   static constexpr uint32_t kDummyRundownRoutine = 0xF00DFF01;
+  // 同上，用于 xenia 自己入队的 APC（见 xeNtQueueApcThread）。
+  static constexpr uint32_t kDummyKernelRoutineInternal = 0xF00DFF02;
 
   // KAPC is 0x28(40) bytes? (what's passed to ExAllocatePoolWithTag)
   // This is 4b shorter than NT - looks like the reserved dword at +4 is gone.
@@ -440,28 +443,58 @@ class XThread : public XObject, public cpu::Thread {
   void EnterCriticalRegion();
   void LeaveCriticalRegion();
 
+  // |internal_apc|：xenia 自己入队的（I/O 完成），不是 guest 调用替
+  // 线程排的（定时器回调）。
   void EnqueueApc(uint32_t normal_routine, uint32_t normal_context,
-                  uint32_t arg1, uint32_t arg2);
+                  uint32_t arg1, uint32_t arg2, uint32_t apc_mode = 1,
+                  bool internal_apc = true);
 
   int32_t priority() const { return priority_; }
+  int32_t base_priority() const { return base_priority_; }
   int32_t QueryPriority();
-  void SetPriority(int32_t increment);
+  // KeSetPriorityThread：设当前优先级，返回之前的。
+  int32_t SetPriority(int32_t new_priority);
+  // KeQueryBasePriorityThread / KeSetBasePriorityThread：increment 相对
+  // 进程基优先级。设置的那个返回之前的 increment。
+  int32_t QueryBasePriority();
+  int32_t SetBasePriority(int32_t increment);
 
-  // Called periodically (~20ms) by KernelState's timestamp timer to simulate
-  // the Xenon scheduler's quantum-based priority decay for non-real-time
-  // threads (base_priority < 18).  Threads that run for longer than one
-  // quantum (~20ms) have their effective priority decayed toward the base,
-  // which causes them to drop into lower host priority buckets and prevents
-  // starvation.  On the first decay step the accumulated priority boost is
-  // also drained.
+  // 只在 guest 调度器关闭时用到（cvar guest_scheduler）：KernelState 的
+  // 时间戳定时器按墙上时间让运行中线程的优先级回落，线程从等待醒来
+  // 时加 |increment|。
   void CheckQuantumAndDecay();
-  // Called when a thread wakes from a kernel wait.  Applies a priority
-  // boost of |increment| above base_priority (matching the Xenon kernel's
-  // unwait-boost behavior) and restarts the quantum timer.  The boost is
-  // drained on the next quantum expiry via CheckQuantumAndDecay().
-  // If increment is 0 or the thread has boost disabled, the priority is
-  // simply restored to base_priority.
   void BoostOnWake(int32_t increment);
+
+  // 这个线程在按 guest CPU 划分的调度器下跑 guest 代码时为真。
+  bool is_scheduled() const { return sched_.state != XThreadSchedState::kNone; }
+  // guest 线程、且 guest 调度器开启时为真。
+  bool SchedulerActive() const;
+
+  // 主动交接给这个 CPU 上的下一个线程（NtYieldExecution 和零超时延迟）。
+  void YieldExecution();
+  // 线程把 IRQL 降到了 DISPATCH_LEVEL 之下。
+  void OnIrqlLowered();
+
+  // 它活着期间，调度器即使在 guest 安全点上也不能停靠调用线程：
+  // 持有锁的宿主代码正在跑 guest 代码。
+  class NoPreemptScope {
+   public:
+    explicit NoPreemptScope(XThread* thread) : thread_(thread) {
+      if (thread_) {
+        ++thread_->sched_.no_preempt;
+      }
+    }
+    ~NoPreemptScope() {
+      if (thread_) {
+        --thread_->sched_.no_preempt;
+      }
+    }
+    NoPreemptScope(const NoPreemptScope&) = delete;
+    NoPreemptScope& operator=(const NoPreemptScope&) = delete;
+
+   private:
+    XThread* thread_;
+  };
 
   // Xbox thread IDs:
   // 0 - core 0, thread 0 - user
@@ -517,8 +550,63 @@ class XThread : public XObject, public cpu::Thread {
   }
   void reset_thaw_grace() { thaw_grace_used_.store(false); }
 
+  // 自挂起（NtSuspendThread 挂起调用线程自己）：交出 CPU，阻塞到挂起
+  // 计数回到零。
+  void SuspendSelf();
+
  protected:
   std::atomic<bool> thaw_grace_used_{false};
+
+  friend class Scheduler;
+
+  // guest 调度器状态（见 xscheduler.h）。|sched_| 里的一切归调度器所有；
+  // JIT 旗标的辅助函数任何线程都可以调。
+  XThreadSchedState sched_;
+  std::atomic<uint32_t>* jit_flag_ = nullptr;
+  std::atomic<uint32_t>* savestate_parked_ = nullptr;
+  const uint32_t* host_call_depth_ = nullptr;
+  const uint32_t* park_kind_ = nullptr;
+  X_KPCR* pcr_ = nullptr;
+  uintptr_t jit_code_base_ = 0;
+  size_t jit_code_size_ = 0;
+  int32_t host_priority_ = 0;
+  bool host_priority_set_ = false;
+
+  void SchedBindBackendState();
+  void SetJitFlag(uint32_t value) {
+    if (jit_flag_) {
+      jit_flag_->store(value, std::memory_order_release);
+    }
+  }
+  uint32_t jit_flag() const {
+    return jit_flag_ ? jit_flag_->load(std::memory_order_acquire) : 0;
+  }
+  void SetSchedParked(uint32_t value) {
+    if (savestate_parked_) {
+      savestate_parked_->store(value, std::memory_order_release);
+    }
+  }
+  bool SchedParked() const {
+    return savestate_parked_ &&
+           savestate_parked_->load(std::memory_order_acquire) != 0;
+  }
+  int HostCallDepth() const {
+    return host_call_depth_ ? static_cast<int>(*host_call_depth_) : 0;
+  }
+  // JIT 从哪个安全点调进来的 savestate 停靠种类：1 = 导出入口，
+  // 2 = 函数入口。
+  int SchedParkKind() const {
+    return park_kind_ ? static_cast<int>(*park_kind_) : 2;
+  }
+  bool AtDispatchIrql() const {
+    return pcr_ && pcr_->current_irql >= IRQL_DISPATCH;
+  }
+  bool SavestateFreezeActive() const;
+  bool InJitCode(uint64_t host_pc) const {
+    return host_pc >= jit_code_base_ &&
+           host_pc - jit_code_base_ < jit_code_size_;
+  }
+  void UpdateHostPriority();
 
   bool AllocateStack(uint32_t size);
   void FreeStack();
@@ -561,11 +649,9 @@ class XThread : public XObject, public cpu::Thread {
   int32_t boost_amount_ = 0;   // accumulated priority boost above base
   uint64_t quantum_start_ms_ = 0;  // host uptime (ms) when quantum last reset
 
-#if !XE_PLATFORM_WIN32
   // Condition variable for thread self-suspension.
   std::mutex suspend_mutex_;
   std::condition_variable suspend_cv_;
-#endif
 
   // Reentry mechanism for fiber-based stack switching.
   // On Linux, C++ exceptions are used instead of setjmp/longjmp so that

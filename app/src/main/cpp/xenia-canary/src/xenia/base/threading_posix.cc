@@ -27,6 +27,7 @@
 #include <linux/futex.h>
 #endif
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstddef>
@@ -210,17 +211,124 @@ void NanoSleepPrecise(int64_t ns) {
   while (mach_absolute_time() < deadline) {
   }
 #else
-  NanoSleep(ns);
+  SleepUntilPrecise(uint64_t(int64_t(SteadyNowNs()) + ns));
 #endif
 }
 
-// TODO(bwrsandman) Implement by allowing alert interrupts from IO operations
+namespace {
+// 精确睡眠的最后一小段忙等。
+constexpr int64_t kPreciseSpinTailNs = 200000;
+}  // namespace
+
+uint64_t SteadyNowNs() {
+  return uint64_t(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+void SleepUntilPrecise(uint64_t deadline_ns) {
+  for (;;) {
+    const int64_t remaining = int64_t(deadline_ns) - int64_t(SteadyNowNs());
+    if (remaining <= kPreciseSpinTailNs) {
+      break;
+    }
+    auto target = std::chrono::steady_clock::now() +
+                  std::chrono::nanoseconds(remaining - kPreciseSpinTailNs);
+    timespec ts = {};
+    const auto secs =
+        std::chrono::duration_cast<std::chrono::seconds>(target.time_since_epoch());
+    ts.tv_sec = static_cast<time_t>(secs.count());
+    ts.tv_nsec = static_cast<long>(
+        (target.time_since_epoch() - secs).count());
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+  }
+  while (int64_t(SteadyNowNs()) < int64_t(deadline_ns)) {
+#if XE_ARCH_ARM64 == 1
+    asm volatile("yield");
+#endif
+  }
+}
+
+// 线程此刻在可警醒等待里。
 thread_local bool alertable_state_ = false;
+// 有用户回调（或 xenia 往这个线程入队的 APC）在等：QueueUserCallback 的
+// 信号处理函数置位，一直保持到下一次可警醒等待消费它（提前返回）。
+thread_local std::atomic<bool> user_alert_{false};
+// 可警醒等待此刻睡在哪个条件变量上（信号处理函数去广播它）。
+thread_local pthread_cond_t* alert_wait_cond_ = nullptr;
+
+// 有警醒在等（见 user_alert_）。
+inline bool UserAlerted() {
+  return user_alert_.load(std::memory_order_relaxed);
+}
+// 可警醒等待的醒来条件。
+inline bool AlertableWake() { return alertable_state_ && UserAlerted(); }
+
+namespace {
+// 可警醒等待的一段的长度。信号处理函数在条件变量循环刚要睡下去的
+// 那个极小窗口里叫不醒它，警醒最多因此晚这么久。
+constexpr std::chrono::milliseconds kAlertSlice(20);
+// 同一个长度换成 steady clock 的单位：拿 milliseconds::max() 去转纳秒会
+// 溢出成负数。
+constexpr auto kAlertSliceNs =
+    std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        kAlertSlice);
+
+// 睡到 |deadline_ns|；user_alert_ 置位就提前返回 false。信号（挂起、
+// 用户回调）会打断 clock_nanosleep，所以每次醒来都看一眼。
+bool SleepUntilPreciseOrAlerted(uint64_t deadline_ns) {
+  for (;;) {
+    const int64_t remaining = int64_t(deadline_ns) - int64_t(SteadyNowNs());
+    if (remaining <= kPreciseSpinTailNs) {
+      break;
+    }
+    auto target = std::chrono::steady_clock::now() +
+                  std::chrono::nanoseconds(remaining - kPreciseSpinTailNs);
+    timespec ts = {};
+    const auto secs =
+        std::chrono::duration_cast<std::chrono::seconds>(target.time_since_epoch());
+    ts.tv_sec = static_cast<time_t>(secs.count());
+    ts.tv_nsec = static_cast<long>(
+        (target.time_since_epoch() - secs).count());
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+    if (UserAlerted()) {
+      return false;
+    }
+  }
+  while (int64_t(SteadyNowNs()) < int64_t(deadline_ns)) {
+    if (UserAlerted()) {
+      return false;
+    }
+#if XE_ARCH_ARM64 == 1
+    asm volatile("yield");
+#endif
+  }
+  return true;
+}
+}  // namespace
+
+SleepResult AlertableSleepUntilPrecise(uint64_t deadline_ns) {
+  alertable_state_ = true;
+  const bool slept = SleepUntilPreciseOrAlerted(deadline_ns);
+  alertable_state_ = false;
+  if (slept) {
+    return SleepResult::kSuccess;
+  }
+  user_alert_.store(false, std::memory_order_relaxed);
+  return SleepResult::kAlerted;
+}
+
 SleepResult AlertableSleep(std::chrono::microseconds duration) {
   alertable_state_ = true;
-  Sleep(duration);
+  const bool slept = SleepUntilPreciseOrAlerted(
+      uint64_t(int64_t(SteadyNowNs()) + duration.count() * 1000));
   alertable_state_ = false;
-  return SleepResult::kSuccess;
+  if (slept) {
+    return SleepResult::kSuccess;
+  }
+  user_alert_.store(false, std::memory_order_relaxed);
+  return SleepResult::kAlerted;
 }
 
 TlsHandle AllocateTlsHandle() {
@@ -297,29 +405,21 @@ class PosixConditionBase {
   virtual bool Signal() = 0;
 
   virtual WaitResult Wait(std::chrono::milliseconds timeout) {
-    bool executed;
-    auto predicate = [this] { return this->signaled(); };
-
     auto lock = LockForWait();
     if (!lock.owns_lock()) {
       return WaitResult::kFailed;
     }
 
-    if (predicate()) {
-      executed = true;
-    } else {
-      if (timeout == std::chrono::milliseconds::max()) {
-        cond_.wait(lock, predicate);
-        executed = true;  // Did not time out;
-      } else {
-        executed = cond_.wait_for(lock, timeout, predicate);
-      }
-    }
-    if (executed) {
+    // 可警醒等待里，“有警醒在等”也结束等待（见 WaitCondition）。
+    const bool woken = signaled() ||
+                       WaitCondition(lock, timeout, [this] {
+                         return signaled() || AlertableWake();
+                       });
+    if (signaled()) {
       post_execution();
       return WaitResult::kSuccess;
     }
-    return WaitResult::kTimeout;
+    return woken ? WaitResult::kUserCallback : WaitResult::kTimeout;
   }
 
   // (z163, XenDroid port) Signal first and drop its lock (ABBA/self-deadlock
@@ -448,6 +548,11 @@ class PosixConditionBase {
         return std::make_pair(WaitResult::kSuccess, first_signaled);
       }
 
+      if (AlertableWake()) {
+        locks.clear();
+        return std::pair<WaitResult, size_t>(WaitResult::kUserCallback, 0);
+      }
+
       // Release locks before sleeping
       locks.clear();
 
@@ -491,10 +596,172 @@ class PosixConditionBase {
 #endif
   }
 
+  // Queue of single-object waiters that are handed their wake-up in FIFO
+  // order (NT semantics). Only types that override HeadCanClaimLocked use it.
+  struct Waiter {
+    bool released = false;
+    Waiter* prev = nullptr;
+    Waiter* next = nullptr;
+  };
+
+  void NotifyAllLocked() {
+    cond_.notify_all();
+    NotifyMultiObjectWaiters();
+  }
+
+  bool ReleaseOneWaiterLocked() {
+    for (Waiter* w = head_; w != nullptr; w = w->next) {
+      if (!w->released) {
+        w->released = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Marks up to `counts` unreleased waiters as released; returns how many of
+  // them were left without a taker.
+  uint32_t ReleaseWaitersLocked(uint32_t counts) {
+    for (Waiter* w = head_; w != nullptr && counts > 0; w = w->next) {
+      if (!w->released) {
+        w->released = true;
+        --counts;
+      }
+    }
+    return counts;
+  }
+
+  // Locks without the option of giving up, for paths where a Waiter node is
+  // already linked and returning would leave a dangling stack node in the
+  // queue (LockForWait only fails on a hard robust-mutex error, which is
+  // practically unreachable for a healthy object).
+  std::unique_lock<std::mutex> LockOrSpin() {
+    while (true) {
+      auto lock = LockForWait();
+      if (lock.owns_lock()) {
+        return lock;
+      }
+      MaybeYield();
+    }
+  }
+
+  // Blocks on an already-enqueued node and always unlinks it before
+  // returning. The outcome is re-derived from the node state under the lock
+  // rather than trusting wait_for's return value: a release may land while a
+  // timed-out call is reacquiring the mutex, and that release must win.
+  WaitResult WaitEnqueuedLocked(std::unique_lock<std::mutex>& lock, Waiter* node,
+                                std::chrono::milliseconds timeout) {
+    (void)WaitCondition(lock, timeout, [this, node] {
+      return node->released || (HeadCanClaimLocked() && head_ == node) ||
+             AlertableWake();
+    });
+
+    if (node->released) {
+      Unlink(node);
+      return WaitResult::kSuccess;
+    }
+    if (HeadCanClaimLocked() && head_ == node) {
+      ConsumeHeadClaimLocked();
+      Unlink(node);
+      return WaitResult::kSuccess;
+    }
+    Unlink(node);
+    return AlertableWake() ? WaitResult::kUserCallback
+                           : WaitResult::kTimeout;
+  }
+
+  // 等到 |pred| 为真或超时，返回 |pred| 是否为真。可警醒等待（谓词里
+  // 带了 AlertableWake）按一小段一小段地等：信号处理函数叫不醒条件变量
+  // 循环的那个极小窗口，最多让警醒晚一段。等待期间把正在等的条件变量
+  // 记下来，信号处理函数好来广播。
+  template <typename Pred>
+  bool WaitCondition(std::unique_lock<std::mutex>& lock,
+                     std::chrono::milliseconds timeout, Pred pred) {
+    if (pred()) {
+      return true;
+    }
+    struct AlertTarget {
+      explicit AlertTarget(std::condition_variable& cond) {
+        if (alertable_state_) {
+          alert_wait_cond_ = static_cast<pthread_cond_t*>(cond.native_handle());
+        }
+      }
+      ~AlertTarget() { alert_wait_cond_ = nullptr; }
+    } alert_target(cond_);
+    // 只有可警醒等待才分段；普通等待照旧一次等到头。
+    const bool sliced = alertable_state_;
+    if (timeout == std::chrono::milliseconds::max()) {
+      if (!sliced) {
+        cond_.wait(lock, pred);
+        return true;
+      }
+      while (!cond_.wait_for(lock, kAlertSlice, pred)) {
+      }
+      return true;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) {
+        break;
+      }
+      const auto remaining = deadline - now;
+      if (cond_.wait_for(lock, sliced ? std::min(remaining, kAlertSliceNs)
+                                      : remaining,
+                         pred)) {
+        return true;
+      }
+      if (!sliced) {
+        break;
+      }
+    }
+    return pred();
+  }
+
+  void PushBack(Waiter* node) {
+    node->prev = tail_;
+    node->next = nullptr;
+    if (tail_ != nullptr) {
+      tail_->next = node;
+    } else {
+      head_ = node;
+    }
+    tail_ = node;
+  }
+
+  void Unlink(Waiter* node) {
+    const bool was_head = (head_ == node);
+    if (node->prev != nullptr) {
+      node->prev->next = node->next;
+    } else {
+      head_ = node->next;
+    }
+    if (node->next != nullptr) {
+      node->next->prev = node->prev;
+    } else {
+      tail_ = node->prev;
+    }
+    node->prev = node->next = nullptr;
+    // With the head gone a latched token may now be claimable by the next
+    // head or, once the queue has drained, by a multi-object waiter.
+    if (was_head && HeadCanClaimLocked()) {
+      if (head_ != nullptr) {
+        cond_.notify_all();
+      }
+      NotifyMultiObjectWaiters();
+    }
+  }
+
+  // Whether a latched token can be claimed by the queue head.
+  [[nodiscard]] virtual bool HeadCanClaimLocked() const { return false; }
+  virtual void ConsumeHeadClaimLocked() {}
+
   [[nodiscard]] inline virtual bool signaled() const = 0;
   inline virtual void post_execution() = 0;
   std::condition_variable cond_;
   std::mutex mutex_;
+  Waiter* head_ = nullptr;
+  Waiter* tail_ = nullptr;
 };
 
 // There really is no native POSIX handle for a single wait/signal construct
@@ -593,57 +860,18 @@ class PosixCondition<Event> : public PosixConditionBase {
   }
 
  private:
-  // Locks without the option of giving up, for paths where a Waiter node is
-  // already linked and returning would leave a dangling stack node in the
-  // queue (LockForWait only fails on a hard robust-mutex error, which is
-  // practically unreachable for a healthy object).
-  std::unique_lock<std::mutex> LockOrSpin() {
-    while (true) {
-      auto lock = LockForWait();
-      if (lock.owns_lock()) {
-        return lock;
-      }
-      MaybeYield();
-    }
-  }
-
-  // Intrusive per-waiter FIFO node on the waiter's stack.
-  struct Waiter {
-    bool released = false;
-    Waiter* prev = nullptr;
-    Waiter* next = nullptr;
-  };
-
-  void NotifyAllLocked() {
-    cond_.notify_all();
-    NotifyMultiObjectWaiters();
-  }
-
-  bool ReleaseOneWaiterLocked() {
-    for (Waiter* w = head_; w != nullptr; w = w->next) {
-      if (!w->released) {
-        w->released = true;
-        return true;
-      }
-    }
-    return false;
-  }
-
   WaitResult WaitLocked(std::unique_lock<std::mutex>& lock,
                         std::chrono::milliseconds timeout) {
     if (manual_reset_) {
       // Plain latch; manual reset stays set until Reset().
-      auto predicate = [this] { return signal_; };
-      bool executed;
-      if (predicate()) {
-        executed = true;
-      } else if (timeout == std::chrono::milliseconds::max()) {
-        cond_.wait(lock, predicate);
-        executed = true;
-      } else {
-        executed = cond_.wait_for(lock, timeout, predicate);
+      (void)WaitCondition(lock, timeout, [this] {
+        return signal_ || AlertableWake();
+      });
+      if (signal_) {
+        return WaitResult::kSuccess;
       }
-      return executed ? WaitResult::kSuccess : WaitResult::kTimeout;
+      return AlertableWake() ? WaitResult::kUserCallback
+                             : WaitResult::kTimeout;
     }
 
     // Latched token with an empty queue: consume directly.
@@ -659,69 +887,6 @@ class PosixCondition<Event> : public PosixConditionBase {
     return WaitEnqueuedLocked(lock, &node, timeout);
   }
 
-  // Blocks on an already-enqueued node and always unlinks it before
-  // returning. The outcome is re-derived from the node state under the lock
-  // rather than trusting wait_for's return value: a release may land while a
-  // timed-out call is reacquiring the mutex, and that release must win.
-  WaitResult WaitEnqueuedLocked(std::unique_lock<std::mutex>& lock,
-                                Waiter* node,
-                                std::chrono::milliseconds timeout) {
-    auto predicate = [this, node] {
-      return node->released || (signal_ && head_ == node);
-    };
-    if (timeout == std::chrono::milliseconds::max()) {
-      cond_.wait(lock, predicate);
-    } else {
-      (void)cond_.wait_for(lock, timeout, predicate);
-    }
-
-    if (node->released) {
-      Unlink(node);
-      return WaitResult::kSuccess;
-    }
-    if (signal_ && head_ == node) {
-      signal_ = false;
-      Unlink(node);
-      return WaitResult::kSuccess;
-    }
-    Unlink(node);
-    return WaitResult::kTimeout;
-  }
-
-  void PushBack(Waiter* node) {
-    node->prev = tail_;
-    node->next = nullptr;
-    if (tail_ != nullptr) {
-      tail_->next = node;
-    } else {
-      head_ = node;
-    }
-    tail_ = node;
-  }
-
-  void Unlink(Waiter* node) {
-    const bool was_head = (head_ == node);
-    if (node->prev != nullptr) {
-      node->prev->next = node->next;
-    } else {
-      head_ = node->next;
-    }
-    if (node->next != nullptr) {
-      node->next->prev = node->prev;
-    } else {
-      tail_ = node->prev;
-    }
-    node->prev = node->next = nullptr;
-    // With the head gone a latched token may now be claimable by the next
-    // head or, once the queue has drained, by a multi-object waiter.
-    if (was_head && signal_) {
-      if (head_ != nullptr) {
-        cond_.notify_all();
-      }
-      NotifyMultiObjectWaiters();
-    }
-  }
-
   // WaitMultiple view: auto-reset reports signaled only when no queued
   // single-object waiter could claim the token.
   [[nodiscard]] bool signaled() const override {
@@ -735,10 +900,12 @@ class PosixCondition<Event> : public PosixConditionBase {
       signal_ = false;
     }
   }
+
+  [[nodiscard]] bool HeadCanClaimLocked() const override { return signal_; }
+  void ConsumeHeadClaimLocked() override { signal_ = false; }
+
   bool signal_;
   const bool manual_reset_;
-  Waiter* head_ = nullptr;
-  Waiter* tail_ = nullptr;
 };
 
 template <>
@@ -749,6 +916,12 @@ class PosixCondition<Semaphore> final : public PosixConditionBase {
 
   bool Signal() override { return Release(1, nullptr); }
 
+  // Like NT, each released count is handed to one queued waiter in FIFO
+  // order and only counts without a taker are added to the count. A woken
+  // thread that waits again joins the back of the queue, so it cannot take
+  // the counts released for the threads still queued ahead of it: a
+  // first-come-first-served count lets a thread that loops without doing
+  // work drain a whole release and strand the batch the release was for.
   bool Release(uint32_t release_count, int* out_previous_count) {
     auto lock = std::unique_lock(mutex_);
     // Validate that releasing would not exceed the maximum count
@@ -756,12 +929,27 @@ class PosixCondition<Semaphore> final : public PosixConditionBase {
       return false;
     }
     if (out_previous_count) {
-      *out_previous_count = count_;
+      *out_previous_count = static_cast<int>(count_);
     }
-    count_ += release_count;
-    cond_.notify_all();
-    NotifyMultiObjectWaiters();
+    count_ += ReleaseWaitersLocked(release_count);
+    NotifyAllLocked();
     return true;
+  }
+
+  // WaitForSingleObject.
+  WaitResult Wait(std::chrono::milliseconds timeout) override {
+    auto lock = LockForWait();
+    if (!lock.owns_lock()) {
+      return WaitResult::kFailed;
+    }
+    // Counts are only left unclaimed when no waiter was queued for them.
+    if (count_ > 0) {
+      count_--;
+      return WaitResult::kSuccess;
+    }
+    Waiter node;
+    PushBack(&node);
+    return WaitEnqueuedLocked(lock, &node, timeout);
   }
 
  private:
@@ -771,6 +959,9 @@ class PosixCondition<Semaphore> final : public PosixConditionBase {
     cond_.notify_all();
     NotifyMultiObjectWaiters();
   }
+  [[nodiscard]] bool HeadCanClaimLocked() const override { return count_ > 0; }
+  void ConsumeHeadClaimLocked() override { count_--; }
+
   uint32_t count_;
   const uint32_t maximum_count_;
 };
@@ -1407,8 +1598,38 @@ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
   auto result = posix_wait_handle->condition().Wait(timeout);
   if (is_alertable) {
     alertable_state_ = false;
+    if (result == WaitResult::kUserCallback) {
+      user_alert_.store(false, std::memory_order_relaxed);
+    }
   }
   return result;
+}
+
+// 条件变量只能按整毫秒等：先等整毫秒，剩下不足 1ms 的用轮询看着。
+WaitResult WaitPrecise(WaitHandle* wait_handle, bool is_alertable,
+                       int64_t timeout_ns) {
+  const int64_t whole_ms = timeout_ns / 1000000;
+  if (whole_ms > 0) {
+    auto result = Wait(wait_handle, is_alertable,
+                       std::chrono::milliseconds(whole_ms));
+    if (result != WaitResult::kTimeout) {
+      return result;
+    }
+    timeout_ns -= whole_ms * 1000000;
+  }
+  const uint64_t deadline_ns = uint64_t(int64_t(SteadyNowNs()) + timeout_ns);
+  for (;;) {
+    auto result = Wait(wait_handle, is_alertable, std::chrono::milliseconds(0));
+    if (result != WaitResult::kTimeout) {
+      return result;
+    }
+    const int64_t remaining = int64_t(deadline_ns) - int64_t(SteadyNowNs());
+    if (remaining <= 0) {
+      return WaitResult::kTimeout;
+    }
+    SleepUntilPrecise(uint64_t(int64_t(SteadyNowNs()) +
+                               std::min<int64_t>(remaining, 200000)));
+  }
 }
 
 WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
@@ -1433,6 +1654,9 @@ WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
       &posix_wait_handle_to_signal->condition(), timeout);
   if (is_alertable) {
     alertable_state_ = false;
+    if (result == WaitResult::kUserCallback) {
+      user_alert_.store(false, std::memory_order_relaxed);
+    }
   }
   return result;
 }
@@ -1457,6 +1681,9 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
                                                  wait_all, timeout);
   if (is_alertable) {
     alertable_state_ = false;
+    if (result.first == WaitResult::kUserCallback) {
+      user_alert_.store(false, std::memory_order_relaxed);
+    }
   }
   return result;
 }
@@ -1635,9 +1862,35 @@ class PosixThread final : public PosixConditionHandle<Thread> {
   uint64_t suspended_interrupted_pc() const override {
     return interrupted_pc_.load(std::memory_order_acquire);
   }
+  // 被打断那一刻的 LR：卡在 libc 的系统调用包装里时，PC 只能说明“在等
+  // futex”，LR 才指向是模拟器的哪一处发起的等待。
+  void store_interrupted_lr(uintptr_t lr) {
+    interrupted_lr_.store(lr, std::memory_order_release);
+  }
+  uint64_t suspended_interrupted_lr() const override {
+    return interrupted_lr_.load(std::memory_order_acquire);
+  }
+  // 同一次打断的帧指针（x29）：沿它能取到宿主栈。
+  void store_interrupted_fp(uintptr_t fp) {
+    interrupted_fp_.store(fp, std::memory_order_release);
+  }
+  uint64_t suspended_interrupted_fp() const override {
+    return interrupted_fp_.load(std::memory_order_acquire);
+  }
+  // 挂起信号处理函数每跑一次加一。等“这次挂起真的生效了”比较的是它：
+  // 线程两次都停在同一个等待里时，被打断的 PC 是不会变的。
+  void note_interrupted() {
+    interrupted_seq_.fetch_add(1, std::memory_order_release);
+  }
+  uint32_t suspended_interrupt_seq() const override {
+    return interrupted_seq_.load(std::memory_order_acquire);
+  }
 
  private:
   std::atomic<uintptr_t> interrupted_pc_{0};
+  std::atomic<uintptr_t> interrupted_lr_{0};
+  std::atomic<uintptr_t> interrupted_fp_{0};
+  std::atomic<uint32_t> interrupted_seq_{0};
 #endif
 };
 
@@ -1765,12 +2018,25 @@ static void signal_handler(int signal, siginfo_t* info, void* context) {
         auto* uc = static_cast<ucontext_t*>(context);
         current_thread_->store_interrupted_pc(
             static_cast<uintptr_t>(uc->uc_mcontext.pc));
+        current_thread_->store_interrupted_lr(
+            static_cast<uintptr_t>(uc->uc_mcontext.regs[30]));
+        current_thread_->store_interrupted_fp(
+            static_cast<uintptr_t>(uc->uc_mcontext.regs[29]));
+        current_thread_->note_interrupted();
       }
 #endif
       current_thread_->WaitSuspended();
     } break;
     case SignalType::kThreadUserCallback: {
 #if XE_PLATFORM_AX360E
+      // 记下“有用户回调（或入队的 APC）在等”，下一次可警醒等待看到它就
+      // 提前返回。正在可警醒等待里的话顺手叫醒它：条件变量循环靠谓词
+      // 里的这个标志返回，多对象等待靠 epoch。这里只用无锁的原语。
+      user_alert_.store(true, std::memory_order_relaxed);
+      if (alert_wait_cond_) {
+        pthread_cond_broadcast(alert_wait_cond_);
+      }
+      NotifyMultiObjectWaiters();
         if (!current_thread_||!alertable_state_) {
             return;
         }

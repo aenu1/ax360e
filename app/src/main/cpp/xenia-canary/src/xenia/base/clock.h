@@ -29,6 +29,11 @@ namespace xe {
 
 class Clock {
  public:
+  // 真机时钟中断的周期，按真机的时基测得（睡 16 拍用了 15.958ms）。
+  // 内核每拍给 interrupt time 加 1ms；睡眠和等待超时都在拍边界结束；
+  // 调度器按拍扣 quantum。
+  static constexpr uint64_t kGuestClockTickNs = 997350;
+
   // Host ticks-per-second. Generally QueryHostTickFrequency should be used.
   // Either from platform suplied time source or from hardware directly.
   static uint64_t host_tick_frequency_platform();
@@ -51,6 +56,8 @@ class Clock {
   static uint64_t QueryHostTickCount();
   // Host time, in FILETIME format.
   static uint64_t QueryHostSystemTime();
+  // 同上，但取自不会旧到一整个宿主定时器节拍的时钟源。
+  static uint64_t QueryHostSystemTimePrecise();
   // Queries the milliseconds since the host began.
   static uint64_t QueryHostUptimeMillis();
 

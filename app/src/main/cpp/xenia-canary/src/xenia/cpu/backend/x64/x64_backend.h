@@ -122,6 +122,8 @@ struct X64BackendContext {
   uint32_t savestate_replay_pc;
   uint32_t savestate_park_kind;
   void* savestate_park_flag_addr;
+  // guest 调度器报到请求；见 Backend::guest_sched_flag。
+  std::atomic<uint32_t> sched_flag;
   uint64_t saved_gprs[7];                  // rbx, r10-r15
   alignas(16) uint8_t saved_vecs[12][16];  // xmm4-xmm15
 };
@@ -207,13 +209,19 @@ class X64Backend : public Backend {
   // 的线程(由编排直接挂起,重放导出调用)。
   static std::atomic<uint32_t> g_savestate_park_flag;
   static std::atomic<uint32_t> g_savestate_park_gen;
+  // guest 安全点上两类报到的 JIT 入口：savestate 停靠和 guest 调度器请求。
   static void SavestateParkHost(void* raw_context, uint32_t seen_gen);
+  // 导出调用返回 guest 代码处的 guest 调度器报到。
+  static void SchedCheckHost(void* raw_context);
   uint32_t SavestateHostLrToGuestPc(uint64_t host_lr);
 
   // Backend 协作停靠接口实现。
   bool supports_savestate_park() const override { return true; }
   std::atomic<uint32_t>* savestate_park_flag() override {
     return &g_savestate_park_flag;
+  }
+  std::atomic<uint32_t>* guest_sched_flag(void* guest_ctx) override {
+    return &BackendContextForGuestContext(guest_ctx)->sched_flag;
   }
   std::atomic<uint32_t>* savestate_park_gen() override {
     return &g_savestate_park_gen;

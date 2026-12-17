@@ -13,6 +13,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
+#include "xenia/kernel/xscheduler.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
@@ -253,6 +254,9 @@ dword_result_t ObReferenceObjectByHandle_entry(dword_t handle,
 
   auto object = kernel_state()->object_table()->LookupObject<XObject>(handle);
   if (!object) {
+    if (xe::kernel::SchedulerTraceEnabled()) {
+      XELOGI("sched: ObReferenceObjectByHandle({:08X}) -> no object", handle.value());
+    }
     return X_STATUS_INVALID_HANDLE;
   }
 
@@ -274,6 +278,10 @@ dword_result_t ObReferenceObjectByHandle_entry(dword_t handle,
       }
     }
     if (actual_type_ptr && object_type_ptr != actual_type_ptr) {
+      if (xe::kernel::SchedulerTraceEnabled()) {
+        XELOGI("sched: ObReferenceObjectByHandle({:08X}) type {:08X} != {:08X}",
+               handle.value(), object_type_ptr.value(), actual_type_ptr);
+      }
       return X_STATUS_OBJECT_TYPE_MISMATCH;
     }
   }

@@ -9,11 +9,26 @@
 
 #include "xenia/cpu/backend/backend.h"
 
+#include <atomic>
 #include <cstring>
 
 namespace xe {
 namespace cpu {
 namespace backend {
+namespace {
+std::atomic<GuestHook> g_guest_hook{nullptr};
+}  // namespace
+
+void SetGuestHook(GuestHook hook) {
+  g_guest_hook.store(hook, std::memory_order_release);
+}
+
+void RunGuestHook(void* guest_ctx, uint32_t reason) {
+  auto hook = g_guest_hook.load(std::memory_order_acquire);
+  if (hook) {
+    hook(guest_ctx, reason);
+  }
+}
 
 Backend::Backend() { std::memset(&machine_info_, 0, sizeof(machine_info_)); }
 Backend::~Backend() = default;

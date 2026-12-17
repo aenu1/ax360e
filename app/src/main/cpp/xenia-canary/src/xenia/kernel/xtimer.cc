@@ -11,7 +11,9 @@
 
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/threading.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xscheduler.h"
 #include "xenia/kernel/xthread.h"
 
 namespace xe {
@@ -46,15 +48,33 @@ bool XTimer::ArmLocked(int64_t due_time, uint32_t period_ms) {
   using xe::chrono::XSystemClock;
 
   period_ms = Clock::ScaleGuestDurationMillis(period_ms);
+  // GetSystemTimeAsFileTime 读到的系统时间只在宿主定时器节拍上前进，
+  // 拿它当“现在”会让定时器早这么久触发。
+  const auto now_tp =
+      WinSystemClock::from_file_time(Clock::QueryHostSystemTimePrecise());
+  int64_t wait_ns;
   WinSystemClock::time_point due_tp;
   if (due_time < 0) {
     // Any timer implementation uses absolute times eventually, convert as early
     // as possible for increased accuracy
     auto after = xe::chrono::hundrednanoseconds(-due_time);
-    due_tp = date::clock_cast<WinSystemClock>(XSystemClock::now() + after);
+    due_tp = now_tp + after;
+    wait_ns = int64_t(-due_time) * 100;
   } else {
     due_tp = date::clock_cast<WinSystemClock>(
         XSystemClock::from_file_time(due_time));
+    wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(due_tp -
+                                                                   now_tp)
+                  .count();
+  }
+  if (wait_ns > 0) {
+    // 内核在时钟中断里让定时器到期：定时器在到期时间之后（含）的第一个
+    // 拍末结束（真机上 10ms 定时器的 APC 在设定后 10.96ms 跑了，11 拍）。
+    const uint64_t now_ns = xe::threading::SteadyNowNs();
+    const uint64_t fire_ns =
+        Scheduler::TickEndAfterNs(now_ns + uint64_t(wait_ns));
+    due_tp = now_tp + std::chrono::duration_cast<WinSystemClock::duration>(
+                         std::chrono::nanoseconds(int64_t(fire_ns - now_ns)));
   }
 
   // This callback will only be issued when the timer is fired.
@@ -64,7 +84,8 @@ bool XTimer::ArmLocked(int64_t due_time, uint32_t period_ms) {
     auto cb_thread = callback_thread_;
     auto cb_routine = callback_routine_;
     auto cb_routine_arg = callback_routine_arg_;
-    callback = [cb_thread, cb_routine, cb_routine_arg]() {
+    auto cb_mode = callback_mode_;
+    callback = [cb_thread, cb_routine, cb_routine_arg, cb_mode]() {
       // Queue APC to call back routine with (arg, low, high).
       // It'll be executed on the thread that requested the timer.
       uint64_t time = xe::Clock::QueryGuestSystemTime();
@@ -73,7 +94,8 @@ bool XTimer::ArmLocked(int64_t due_time, uint32_t period_ms) {
       XELOGI(
           "XTimer enqueuing timer callback to {:08X}({:08X}, {:08X}, {:08X})",
           cb_routine, cb_routine_arg, time_low, time_high);
-      cb_thread->EnqueueApc(cb_routine, cb_routine_arg, time_low, time_high);
+      cb_thread->EnqueueApc(cb_routine, cb_routine_arg, time_low, time_high,
+                           cb_mode, false);
     };
   }
 
@@ -85,7 +107,8 @@ bool XTimer::ArmLocked(int64_t due_time, uint32_t period_ms) {
 }
 
 X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
-                          uint32_t routine, uint32_t routine_arg, bool resume) {
+                          uint32_t routine, uint32_t routine_arg, bool resume,
+                          uint32_t apc_mode) {
   std::lock_guard<std::mutex> lock(timer_lock_);
 
   // savestate: remember the guest-visible arming parameters.
@@ -97,6 +120,7 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   callback_thread_ = XThread::GetCurrentThread();
   callback_routine_ = routine;
   callback_routine_arg_ = routine_arg;
+  callback_mode_ = apc_mode;
 
   const bool result = ArmLocked(due_time, period_ms);
 

@@ -931,11 +931,18 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
     add(ecx, 1);
     mov(GetBackendCtxPtr(offsetof(X64BackendContext, host_call_depth)),
         ecx);
-    // 冻结旗标检查。
+    // 冻结旗标 / guest 调度器检查。
+    Xbyak::Label do_park;
     mov(rax, GetBackendCtxPtr(
                   offsetof(X64BackendContext, savestate_park_flag_addr)));
     cmp(dword[rax], 0);
-    je(no_park);
+    jne(do_park, CodeGenerator::T_NEAR);
+    // rdx、r8、r9 是这个 thunk 马上要发起的原生调用的参数：草稿寄存器
+    // 只能用 rax（rcx 下面会重载）。
+    mov(eax, GetBackendCtxPtr(offsetof(X64BackendContext, sched_flag)));
+    test(eax, eax);
+    jz(no_park, CodeGenerator::T_NEAR);
+    L(do_park);
     mov(edx, 1);
     mov(GetBackendCtxPtr(offsetof(X64BackendContext, savestate_park_kind)),
         edx);
@@ -949,6 +956,10 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
     // 上面的路径(深度维护用的 ecx 或停靠调用)破坏了 rcx(导出目标);
     // 从 thunk 保存区无条件重载。
     mov(rcx, qword[rsp + offsetof(StackLayout::Thunk, r[1])]);
+    // 停靠在这个线程上跑过宿主代码：参数没能活过它。
+    mov(rdx, qword[rsp + offsetof(StackLayout::Thunk, r[2])]);
+    mov(r8, qword[rsp + offsetof(StackLayout::Thunk, r[5])]);
+    mov(r9, qword[rsp + offsetof(StackLayout::Thunk, r[6])]);
   }
 
   mov(rax, rcx);              // function
@@ -967,6 +978,34 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
     mov(GetBackendCtxPtr(offsetof(X64BackendContext, host_call_depth)),
         ecx);
     L(no_depth);
+  }
+  // Guest 调度器：必须交出 guest CPU 的线程（时间片用完、被更该跑的
+  // 线程抢占、降了 IRQL，或在刚返回的调用里让出了）在这里交接——
+  // 已经回到 guest 代码，且手里不持任何宿主锁。易失寄存器在下面从
+  // thunk 帧里重载。
+  {
+    Xbyak::Label no_check;
+    mov(rcx, GetBackendCtxPtr(
+                 offsetof(X64BackendContext, savestate_park_flag_addr)));
+    test(rcx, rcx);
+    jz(no_check, Xbyak::CodeGenerator::T_NEAR);
+    mov(edx, GetBackendCtxPtr(offsetof(X64BackendContext, sched_flag)));
+    test(edx, edx);
+    jz(no_check, Xbyak::CodeGenerator::T_NEAR);
+    mov(edx, 3);
+    mov(GetBackendCtxPtr(offsetof(X64BackendContext, savestate_park_kind)),
+        edx);
+    // 此刻调用的结果在 rax / xmm0 里，而下面不会从帧里重载 rax：
+    // 两个都跨过这次检查保留下来。
+    mov(qword[rsp + offsetof(StackLayout::Thunk, r[0])], rax);
+    vmovups(qword[rsp + offsetof(StackLayout::Thunk, xmm[0])], xmm0);
+    mov(rcx, GetContextReg());
+    mov(rax, reinterpret_cast<uintptr_t>(&X64Backend::SchedCheckHost));
+    call(rax);
+    vzeroupper();
+    mov(rax, qword[rsp + offsetof(StackLayout::Thunk, r[0])]);
+    vmovups(xmm0, qword[rsp + offsetof(StackLayout::Thunk, xmm[0])]);
+    L(no_check);
   }
   EmitLoadVolatileRegs();
   // Host callbacks may change MXCSR. Restore the guest scalar rounding mode
@@ -1970,6 +2009,7 @@ void X64Backend::InitializeBackendContext(void* ctx) {
   bctx->savestate_replay_pc = 0;
   bctx->savestate_park_kind = 0;
   bctx->savestate_park_flag_addr = nullptr;
+  bctx->sched_flag.store(0, std::memory_order_relaxed);
   std::memset(bctx->saved_gprs, 0, sizeof(bctx->saved_gprs));
   std::memset(bctx->saved_vecs, 0, sizeof(bctx->saved_vecs));
 }
@@ -1979,22 +2019,35 @@ std::atomic<uint32_t> X64Backend::g_savestate_park_flag{0};
 std::atomic<uint32_t> X64Backend::g_savestate_park_gen{0};
 
 void X64Backend::SavestateParkHost(void* raw_context, uint32_t seen_gen) {
-  // 关闭 flag TOCTOU:若本线程看到的冻结已被解冻(旗标清零或代数已翻新),
-  // 不能自挂起 —— 没人会来唤醒。
-  if (g_savestate_park_flag.load(std::memory_order_acquire) == 0 ||
-      g_savestate_park_gen.load(std::memory_order_acquire) != seen_gen) {
-    return;
-  }
   auto* bc = reinterpret_cast<X64BackendContext*>(
       reinterpret_cast<intptr_t>(raw_context) -
       static_cast<intptr_t>(sizeof(X64BackendContext)));
-  bc->savestate_parked.store(1, std::memory_order_release);
-  auto* thread = xe::threading::Thread::GetCurrentThread();
-  if (thread) {
-    thread->Suspend(nullptr);
+  // 关闭 flag TOCTOU:若本线程看到的冻结已被解冻(旗标清零或代数已翻新),
+  // 不能自挂起 —— 没人会来唤醒。
+  if (g_savestate_park_flag.load(std::memory_order_acquire) != 0 &&
+      g_savestate_park_gen.load(std::memory_order_acquire) == seen_gen) {
+    bc->savestate_parked.store(1, std::memory_order_release);
+    // guest 调度器把这个线程的 CPU 让给下一个线程，好让那个线程到达
+    // 它自己的停靠点。
+    RunGuestHook(raw_context, static_cast<uint32_t>(GuestHookReason::kFreezePark));
+    auto* thread = xe::threading::Thread::GetCurrentThread();
+    if (thread) {
+      thread->Suspend(nullptr);
+    }
+    // 由 savestate 解冻路径唤醒。
+    bc->savestate_parked.store(0, std::memory_order_release);
+    RunGuestHook(raw_context, static_cast<uint32_t>(GuestHookReason::kFreezeResume));
   }
-  // 由 savestate 解冻路径唤醒。
-  bc->savestate_parked.store(0, std::memory_order_release);
+  // 可能同时还有一次调度器报到在等着（包括解冻之前留下的那次）。
+  if (bc->sched_flag.load(std::memory_order_acquire) != 0) {
+    RunGuestHook(raw_context, static_cast<uint32_t>(
+      GuestHookReason::kSchedCheck));
+  }
+}
+
+void X64Backend::SchedCheckHost(void* raw_context) {
+  RunGuestHook(raw_context, static_cast<uint32_t>(
+      GuestHookReason::kSchedCheck));
 }
 
 uint32_t X64Backend::SavestateHostLrToGuestPc(uint64_t host_lr) {

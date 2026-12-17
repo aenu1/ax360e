@@ -58,11 +58,19 @@ Entry::Status EntryTable::GetOrCreate(uint32_t address, Entry** out_entry) {
     if (entry->status == Entry::STATUS_COMPILING) {
       // chrispy: i think this is dead code, if we are compiling we're holding
       // the global lock, arent we? so we wouldnt be executing here
-      // Still compiling, so spin.
+      // 不是死代码：建条目的线程放手之后才去生成，生成的途中还要一次又一次
+      // 地拿全局锁（查模块、登记结果）。等的人不能攥着这把锁空转——一放手
+      // 又马上抢回去，生成的线程就永远排不上，两边一起卡死在这儿（两条
+      // 线程同时第一次调同一个导出时会碰上）。前几圈只让出一下，多数时候
+      // 马上就好；之后真的睡一会儿，把锁让出去。
+      uint32_t spins = 0;
       do {
         global_lock.unlock();
-        // TODO(benvanik): sleep for less time?
-        xe::threading::Sleep(std::chrono::microseconds(10));
+        if (++spins < 16) {
+          xe::threading::MaybeYield();
+        } else {
+          xe::threading::Sleep(std::chrono::milliseconds(1));
+        }
         global_lock.lock();
       } while (entry->status == Entry::STATUS_COMPILING);
     }
