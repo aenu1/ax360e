@@ -311,7 +311,6 @@ namespace xe {
 
             // Read directory entry
             auto& file = files_.at(entry_file);
-            lseek(file, entry_address, SEEK_SET);
 
 #pragma pack(push, 1)
             struct {
@@ -325,7 +324,8 @@ namespace xe {
             static_assert_size(dir_entry, 0xE);
 #pragma pack(pop)
 
-            if(read(file, &dir_entry, sizeof(dir_entry))!= sizeof(dir_entry)){
+            if (SafPreadFull(file, &dir_entry, sizeof(dir_entry), entry_address) !=
+                ssize_t(sizeof(dir_entry))) {
                 XELOGE("ReadEntrySVOD failed to read directory entry at 0x{X}",
                        entry_address);
                 return Error::kErrorReadError;
@@ -333,7 +333,9 @@ namespace xe {
 
             auto name_buffer = std::make_unique<char[]>(dir_entry.name_length);
 
-            if(read(file, name_buffer.get(), dir_entry.name_length)!= dir_entry.name_length){
+            if (SafPreadFull(file, name_buffer.get(), dir_entry.name_length,
+                             entry_address + sizeof(dir_entry)) !=
+                ssize_t(dir_entry.name_length)) {
                 XELOGE("ReadEntrySVOD failed to read directory entry name at 0x{X}",
                        entry_address);
                 return Error::kErrorReadError;
@@ -509,9 +511,9 @@ namespace xe {
             size_t n = 0;
             for (n = 0; n < descriptor.file_table_block_count; n++) {
                 auto offset = BlockToOffsetSTFS(table_block_index);
-                lseek(file, offset, SEEK_SET);
 
-                if (read(file, &directory, sizeof(StfsDirectoryBlock)) != sizeof(StfsDirectoryBlock)) {
+                if (SafPreadFull(file, &directory, sizeof(StfsDirectoryBlock), offset) !=
+                    ssize_t(sizeof(StfsDirectoryBlock))) {
                     XELOGE("ReadSTFS failed to read directory block at 0x{X}", offset);
                     return Error::kErrorReadError;
                 }
@@ -699,10 +701,10 @@ namespace xe {
                                 auto hash_offset_lv2 = BlockToHashBlockOffsetSTFS(block_index, 2);
 
                                 if (!cached_hash_tables_.count(hash_offset_lv2)) {
-                                    lseek(file, hash_offset_lv2 + secondary_table_offset, SEEK_SET);
-
                                     StfsHashTable table_lv2;
-                                    if(read(file, &table_lv2, sizeof(StfsHashTable)) != sizeof(StfsHashTable)){
+                                    if (SafPreadFull(file, &table_lv2, sizeof(StfsHashTable),
+                                                     hash_offset_lv2 + secondary_table_offset) !=
+                                        ssize_t(sizeof(StfsHashTable))) {
                                         XELOGE("GetBlockHash failed to read level2 hash table at 0x{X}",
                                                hash_offset_lv2 + secondary_table_offset);
                                         return nullptr;
@@ -718,10 +720,10 @@ namespace xe {
                                         record_data->levelN_active_index() ? kBlockSize : 0;
                             }
 
-                            lseek(file, hash_offset_lv1 + secondary_table_offset, SEEK_SET);
-
                             StfsHashTable table_lv1;
-                            if(read(file, &table_lv1, sizeof(StfsHashTable)) != sizeof(StfsHashTable)){
+                            if (SafPreadFull(file, &table_lv1, sizeof(StfsHashTable),
+                                             hash_offset_lv1 + secondary_table_offset) !=
+                                ssize_t(sizeof(StfsHashTable))) {
                                 XELOGE("GetBlockHash failed to read level1 hash table at 0x{X}",
                                        hash_offset_lv1 + secondary_table_offset);
                                 return nullptr;
@@ -738,10 +740,10 @@ namespace xe {
                     }
                 }
 
-                lseek(file, hash_offset_lv0 + secondary_table_offset, SEEK_SET);
-
                 StfsHashTable table_lv0;
-                if(read(file, &table_lv0, sizeof(StfsHashTable)) != sizeof(StfsHashTable)){
+                if (SafPreadFull(file, &table_lv0, sizeof(StfsHashTable),
+                                 hash_offset_lv0 + secondary_table_offset) !=
+                    ssize_t(sizeof(StfsHashTable))) {
                     XELOGE("GetBlockHash failed to read level0 hash table at 0x{X}",
                            hash_offset_lv0 + secondary_table_offset);
                     return nullptr;

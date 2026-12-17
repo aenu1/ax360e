@@ -46,11 +46,18 @@ namespace xe {
                         std::min(record.length - read_offset, remaining_length);
 
                 auto& file = entry_->files()->at(record.file);
-                lseek(file, record.offset + read_offset, SEEK_SET);
-                auto num_read = read(file, p, read_length);
+                auto num_read =
+                        SafPreadFull(file, p, read_length, record.offset + read_offset);
 
-                *out_bytes_read += num_read;
+                if (num_read <= 0) {
+                    break;
+                }
+                *out_bytes_read += size_t(num_read);
                 p += num_read;
+                if (size_t(num_read) < read_length) {
+                    // 读到文件尾了（或出错）：后面的块也读不到。
+                    break;
+                }
                 src_offset += record.length;
                 remaining_length -= read_length;
                 if (remaining_length == 0) {

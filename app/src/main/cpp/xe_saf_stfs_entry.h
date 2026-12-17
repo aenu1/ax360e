@@ -10,6 +10,10 @@
 #ifndef AX360E_XE_SAF_STFS_ENTRY_H
 #define AX360E_XE_SAF_STFS_ENTRY_H
 
+#include <sys/types.h>
+#include <unistd.h>
+
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -20,6 +24,22 @@
 namespace xe {
     namespace vfs {
         typedef std::map<size_t, int> SAF_MultiFileHandles;
+
+        // 按位置读满，返回读到的字节数。容器的各数据文件是整台设备共用一个
+        // 描述符的：lseek + read 会被同时读文件的多条 guest 线程互相改写读写
+        // 位置，读到别的线程要的那段数据却不报错。pread 不动读写位置。
+        inline ssize_t SafPreadFull(int fd, void* buf, size_t count, size_t offset) {
+            auto* p = static_cast<uint8_t*>(buf);
+            size_t done = 0;
+            while (done < count) {
+                ssize_t n = pread(fd, p + done, count - done, off_t(offset + done));
+                if (n <= 0) {
+                    break;
+                }
+                done += size_t(n);
+            }
+            return ssize_t(done);
+        }
 
         class SAF_StfsDevice;
 
