@@ -201,6 +201,16 @@ public class MainActivity extends AppCompatActivity {
         registerForContextMenu(game_list);
         //refresh_game_list();
         show_game_list();
+        // 模拟器带着"请求重选目录"把主界面拉起来时,主界面进程可能已经不在(被强停过),
+        // 这时走的是全新创建而不是 onNewIntent:启动 intent 里的请求要在这里认。
+        if(getIntent()!=null&&getIntent().getBooleanExtra(EXTRA_REQUEST_GAME_DIR,false)){
+            getIntent().removeExtra(EXTRA_REQUEST_GAME_DIR);
+            // 直接开选择器,不再叠一个"找不到游戏文件"的提示框。
+            game_dir_prompt_shown=true;
+            pending_game_dir_request=true;
+            if(resumed) open_game_dir_picker();
+        }
+        check_game_dir();
         /*if(!new File(Application.get_app_data_dir(),"xenia-canary.config.toml").exists()) return;
         String config_str=Emulator.get.generate_config_xml(new File(Application.get_app_data_dir(),"xenia-canary.config.toml").getAbsolutePath());
         File config_file=new File(Application.get_app_data_dir(),"xenia.config.xml");
@@ -256,6 +266,79 @@ _on_create();
     @Override
     protected void onStart() {super.onStart();
 AppOpenAdManager.getInstance(this).showAdIfAvailable( this);}
+
+    // ============ 游戏目录失效(被改名/移动/删除) ============
+    // 模拟器里启动游戏时发现文件没了,会带着这个 extra 回到主界面请求重选目录
+    // (模拟器在另一个进程,没法用静态变量传话)。
+    public static final String EXTRA_REQUEST_GAME_DIR="request_game_dir";
+    boolean pending_game_dir_request=false;
+    // 游戏目录失效的提示每次进程只主动弹一次。
+    boolean game_dir_prompt_shown=false;
+    boolean resumed=false;
+
+    @Override
+    public void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if(intent!=null&&intent.getBooleanExtra(EXTRA_REQUEST_GAME_DIR,false))
+            pending_game_dir_request=true;
+    }
+
+    @Override
+    protected void onResume(){
+        super.onResume();
+        resumed=true;
+        if(pending_game_dir_request) open_game_dir_picker();
+    }
+
+    @Override
+    protected void onPause(){
+        super.onPause();
+        resumed=false;
+    }
+
+    // 选择器要等界面已经回到前台再开:带着请求启动时 onCreate/onResume 可能比界面的真正
+    // 搭建(要等开屏广告)更早,所以两个地方都会调,只开一次。
+    void open_game_dir_picker(){
+        if(!pending_game_dir_request) return;
+        pending_game_dir_request=false;
+        request_game_dir_select(this);
+    }
+
+    // 游戏找不到时的提示框。pick:点"重新选择游戏目录";cancel 传 null 时只有这一个按钮。
+    static void show_game_dir_gone_dialog(Activity act, Runnable pick, Runnable cancel){
+        AlertDialog.Builder ab=new AlertDialog.Builder(act)
+                .setTitle(R.string.game_not_found_title)
+                .setMessage(R.string.game_not_found_message)
+                .setCancelable(false)
+                .setPositiveButton(R.string.game_dir_repick,(d,which)->pick.run());
+        if(cancel!=null) ab.setNegativeButton(android.R.string.cancel,(d,which)->cancel.run());
+        ab.show();
+    }
+
+    // 启动时缓存的游戏列表还在,但它指向的游戏目录已经不在了:列表是旧的,点了也进不去,
+    // 先提示重选目录。
+    void check_game_dir(){
+        if(game_dir_prompt_shown||adapter==null||adapter.getCount()==0) return;
+        Uri dir=load_pref_game_dir(this);
+        if(dir!=null){
+            DocumentFile dir_doc;
+            try{ dir_doc=DocumentFile.fromTreeUri(this,dir); }catch(Exception e){ return; }
+            if(dir_doc!=null&&dir_doc.exists()) return;
+        }
+        game_dir_prompt_shown=true;
+        show_game_dir_gone_dialog(this,new Runnable(){
+            @Override
+            public void run(){
+                request_game_dir_select(MainActivity.this);
+            }
+        },new Runnable(){
+            @Override
+            public void run(){
+                // 这次先不处理(存储偶尔没就绪时目录也会"不存在"),下次启动再提示。
+            }
+        });
+    }
 
     @Override
     protected void onDestroy() {

@@ -151,6 +151,11 @@ class BaseHeap {
   // (not including membase).
   uint32_t host_address_offset() const { return host_address_offset_; }
 
+  // 页大小移位与页表。页表受全局临界区保护,调用方必须先持锁再读。
+  // 供宿主侧的内存扫描(金手指)判断各页的提交状态与保护,自身不加锁。
+  uint32_t page_size_shift() const { return page_size_shift_; }
+  const std::vector<PageEntry>& page_table() const { return page_table_; }
+
   template <typename T = uint8_t*>
   inline T TranslateRelative(size_t relative_address) const {
     return reinterpret_cast<T>(membase_ + heap_base_ + host_address_offset_ +
@@ -325,6 +330,11 @@ class PhysicalHeap : public BaseHeap {
                         bool invalidate_unwatched = false);
 
   uint32_t GetPhysicalAddress(uint32_t address) const;
+
+  // 该地址所在系统页上挂着的 GPU 访问回调标志(调用方必须持有全局临界区):
+  // 1 = 写监视(宿主页被改成只读),2 = 读回调(宿主页被改成 no-access)。
+  // 页表本身不反映这些宿主保护,宿主线程直接访问前要先问这里。
+  uint32_t GetAccessWatches(uint32_t address) const;
 
   uint32_t SystemPagenumToGuestPagenum(uint32_t num) const {
     return ((num << system_page_shift_) - host_address_offset()) >>

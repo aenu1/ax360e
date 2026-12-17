@@ -14,6 +14,7 @@ int register_Emulator$Config(JNIEnv* env);
 
 int register_ax360e_Emulator(JNIEnv* env);
 int register_ax360e_profile(JNIEnv* env);
+int register_ax360e_cheat(JNIEnv* env);
 int cache_ax360e_activity_jni(JNIEnv* env);
 
 JavaVM* g_jvm;
@@ -50,6 +51,12 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved){
     if(register_ax360e_profile(env) != JNI_OK){
         LOGE("register_ax360e_profile failed");
         goto bail;
+    }
+
+    // Optional cheat bridge; must not break library loading on failure.
+    if(register_ax360e_cheat(env) != JNI_OK){
+        LOGE("register_ax360e_cheat failed");
+        env->ExceptionClear();
     }
 
     // Optional soft keyboard bridge; must not break library loading on failure.

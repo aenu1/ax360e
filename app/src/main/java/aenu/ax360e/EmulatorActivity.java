@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
@@ -169,8 +170,16 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         String config_path=getIntent().getStringExtra(EXTRA_CONFIG_PATH);
         if(config_path==null) config_path=Application.get_global_config_file().getAbsolutePath();
 
+        // 游戏文件已经不在了(游戏目录被改名/移动):不启动模拟器,直接提示。
+        if(!game_file_exists(this,game_uri)){
+            show_game_not_found_dialog();
+            return;
+        }
+
         Emulator.get.setup_context(this);
-        Emulator.get.setup_document_file_tree(DocumentFile.fromTreeUri(this,MainActivity.load_pref_game_dir( this)));
+        Uri game_dir=MainActivity.load_pref_game_dir(this);
+        if(game_dir!=null)
+            Emulator.get.setup_document_file_tree(DocumentFile.fromTreeUri(this,game_dir));
         Emulator.get.setup_game_path(path);
         Emulator.get.setup_launch_args(new String[]{
                 "--storage_root="+Application.get_xe_storage_root().getAbsolutePath(),
@@ -204,6 +213,57 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             keysMap.put(keyCode, KeyMapConfig.KEY_VALUES[i]);
         }
     }
+    // 游戏文档还在不在。只管 content:// 的 URI;没有 URI 或查不了时按"在"处理,
+    // 交给 native 的 DocumentFile::find 兜底(它找不到会调 show_game_not_found)。
+    // 用 fromSingleUri 按完整 URI 查:项目依赖的 documentfile 1.0.0 里 fromTreeUri 会丢掉
+    // document 段、只指回游戏目录的根,只要目录还在就永远"存在"。
+    static boolean game_file_exists(Context ctx, String uri_str){
+        if(uri_str==null||uri_str.isEmpty()) return true;
+        try{
+            Uri uri=Uri.parse(uri_str);
+            if(!"content".equals(uri.getScheme())) return true;
+            DocumentFile doc=DocumentFile.fromSingleUri(ctx,uri);
+            return doc==null||doc.exists();
+        }catch(Throwable t){
+            return true;
+        }
+    }
+
+    // native 启动游戏时没找到文档(ax360e_emu.cpp)调进来,可能在模拟器线程上。
+    public static void show_game_not_found(final String uri){
+        Log.d("ax360e-launch","game not found: "+uri);
+        final EmulatorActivity act=g_activity;
+        if(act==null) return;
+        act.runOnUiThread(new Runnable(){
+            @Override
+            public void run(){
+                act.show_game_not_found_dialog();
+            }
+        });
+    }
+
+    boolean not_found_dialog_up=false;
+    // 游戏找不到时的提示。重选目录要回主界面做(游戏列表的刷新在那里),所以带话回去。
+    void show_game_not_found_dialog(){
+        if(not_found_dialog_up||isFinishing()) return;
+        not_found_dialog_up=true;
+        MainActivity.show_game_dir_gone_dialog(this,new Runnable(){
+            @Override
+            public void run(){
+                Intent intent=new Intent(EmulatorActivity.this,MainActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                intent.putExtra(MainActivity.EXTRA_REQUEST_GAME_DIR,true);
+                startActivity(intent);
+                finish();
+            }
+        },new Runnable(){
+            @Override
+            public void run(){
+                finish();
+            }
+        });
+    }
+
     @Override
     protected void onCreate(android.os.Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -245,6 +305,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         // window could consume this BACK itself): close it. The dismiss
         // bookkeeping resumes the game.
         if(picker_dialog!=null){ close_picker(); return; }
+        if(cheat_dialog!=null){ close_cheat_dialog(); return; }
         if(menu_dialog!=null){ close_menu(); return; }
 
         show_pause_menu();
@@ -309,6 +370,9 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     AlertDialog menu_dialog=null;
     // Non-null while the slot picker (second-level dialog) is up.
     AlertDialog picker_dialog=null;
+    // Non-null while the cheats window (memory search / write / freeze) is up.
+    // It owns the menu pause like the picker does.
+    Dialog cheat_dialog=null;
     // Non-cancelable progress dialog shown while a save/load runs.
     android.app.ProgressDialog ss_progress=null;
 
@@ -325,10 +389,43 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     void menu_dismissed(){
         if(menu_dialog==null) return;
         menu_dialog=null;
-        // The slot picker is taking over (or a delete-refresh recreated it):
-        // the pause must survive the transition.
-        if(picker_dialog==null) owner_menu=false;
+        // The slot picker / cheats window is taking over (or a delete-refresh
+        // recreated it): the pause must survive the transition.
+        if(picker_dialog==null&&cheat_dialog==null) owner_menu=false;
         sync_pause();
+    }
+
+    void show_cheat_dialog(){
+        if(cheat_dialog!=null) return;
+        // Called from the menu's item click: the menu is dismissed right
+        // after this returns, and menu_dismissed() keeps the pause because
+        // cheat_dialog is already set.
+        owner_menu=true;
+        sync_pause();
+        final CheatDialog d=new CheatDialog(this);
+        cheat_dialog=d;
+        d.setOnDismissListener(new DialogInterface.OnDismissListener(){
+            @Override
+            public void onDismiss(DialogInterface p1){
+                cheat_dismissed();
+            }
+        });
+        d.show();
+    }
+
+    void close_cheat_dialog(){
+        if(cheat_dialog==null) return;
+        if(cheat_dialog.isShowing()) cheat_dialog.dismiss();
+        else cheat_dismissed();
+    }
+
+    void cheat_dismissed(){
+        if(cheat_dialog==null) return;
+        cheat_dialog=null;
+        owner_menu=false;
+        sync_pause();
+        // Give gamepad key events back to the emulator surface.
+        if(sf!=null) sf.requestFocus();
     }
 
     void close_picker(){
@@ -352,7 +449,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         sync_pause();
 
         AlertDialog.Builder ab=new AlertDialog.Builder(this);
-        ab.setItems(new CharSequence[]{getString(R.string.save_state),getString(R.string.load_state),getString(R.string.quit)}, new DialogInterface.OnClickListener(){
+        ab.setItems(new CharSequence[]{getString(R.string.save_state),getString(R.string.load_state),getString(R.string.cheat_menu),getString(R.string.quit)}, new DialogInterface.OnClickListener(){
             @Override
             public void onClick(DialogInterface p1, int which)
             {
@@ -360,6 +457,9 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                     show_slot_picker(which==0);
                 }
                 else if(which==2){
+                    show_cheat_dialog();
+                }
+                else if(which==3){
                     quitting=true;
                     finish();
                 }

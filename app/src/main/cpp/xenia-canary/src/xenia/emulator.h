@@ -43,6 +43,9 @@ namespace xe {
 namespace apu {
 class AudioSystem;
 }  // namespace apu
+namespace cheat {
+class CheatEngine;
+}  // namespace cheat
 namespace cpu {
 class ExportResolver;
 class Processor;
@@ -202,6 +205,9 @@ class Emulator {
   kernel::util::GameInfoDatabase* game_info_database() const {
     return game_info_database_.get();
   }
+
+  // 金手指(内存搜索/写入/锁定),Setup 之后可用。线程安全,任何线程都能调。
+  cheat::CheatEngine* cheat_engine() const { return cheat_engine_.get(); }
   // Initializes the emulator and configures all components.
   // The given window is used for display and the provided functions are used
   // to create subsystems as required.
@@ -344,10 +350,11 @@ class Emulator {
   void Pause();
   void Resume();
   bool is_paused() const { return paused_; }
-#if XE_PLATFORM_AX360E
   // Savestate lifecycle phase (0 idle, 1 pausing, 2 frozen,
-  // 3 saving, 4 restoring, 5 resuming) for the UI.
+  // 3 saving, 4 restoring, 5 resuming) for the UI. 全平台可用
+  // (金手指回写线程靠它避开存读档)。
   static int SavestatePhase();
+#if XE_PLATFORM_AX360E
   // Platform hook: returns false while the Android render surface
   // is torn down (app backgrounded). The savestate save/restore thaw defers
   // its final resume while false - un-parking the CP worker into a released
@@ -425,6 +432,9 @@ class Emulator {
   ui::ImGuiDrawer* imgui_drawer_ = nullptr;
 
   std::unique_ptr<Memory> memory_;
+
+  // 比各子系统晚建、比它们先拆(它有自己的回写线程)。
+  std::unique_ptr<cheat::CheatEngine> cheat_engine_;
 
   std::unique_ptr<cpu::Processor> processor_;
   std::unique_ptr<apu::AudioSystem> audio_system_;

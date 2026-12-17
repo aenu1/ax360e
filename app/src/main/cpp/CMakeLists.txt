@@ -75,10 +75,12 @@ target_sources(emu
         xe_saf_xex_file.cpp
         xe_system_ax360e.cpp
         xe_profile_jni.cpp
+        xe_cheat_jni.cpp
         xenia-canary/src/xenia/app/emulator_window.cc
         xenia-canary/src/xenia/app/profile_dialogs.cc
         xenia-canary/src/xenia/app/console_settings_dialog.cc
         xenia-canary/src/xenia/app/content_list_dialog.cc
+        xenia-canary/src/xenia/app/cheat_dialog.cc
         xenia-canary/src/xenia/ui/file_picker_android.cc
         xenia-canary/src/xenia/ui/surface_android.cc
         cpuinfo.cpp

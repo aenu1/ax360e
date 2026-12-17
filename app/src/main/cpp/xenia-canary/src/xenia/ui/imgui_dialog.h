@@ -36,6 +36,10 @@ class ImGuiDialog {
 
   bool IsClosing() const { return has_close_pending_; }
 
+  // 这个对话框要不要用手柄导航(手柄交给界面,游戏在对话框开着时收不到)。
+  // 默认要;像金手指窗口这种"边玩边看数值"的对话框可以让游戏继续收手柄。
+  virtual bool WantsGamepadNav() const { return true; }
+
  protected:
   ImGuiDialog(ImGuiDrawer* imgui_drawer);
 

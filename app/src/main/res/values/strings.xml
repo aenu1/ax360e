@@ -1,6 +1,86 @@
 <resources>
     <string name="app_name">aX360e Free</string>
 
+
+    <string name="cheat_menu">Cheats</string>
+    <string name="cheat_title">Cheats</string>
+    <string name="cheat_tab_search">Search</string>
+    <string name="cheat_tab_cheats">Cheats</string>
+    <string name="cheat_close">Close</string>
+    <string name="cheat_col_header">Address      Before   \u2192  Now</string>
+    <string name="cheat_no_game">No game is running</string>
+    <string-array name="cheat_types">
+        <item>Byte (u8)</item>
+        <item>2 Bytes (u16)</item>
+        <item>4 Bytes (u32)</item>
+        <item>8 Bytes (u64)</item>
+        <item>Float (f32)</item>
+        <item>Double (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>Equals</item>
+        <item>Not equal</item>
+        <item>Greater than</item>
+        <item>Greater or equal</item>
+        <item>Less than</item>
+        <item>Less or equal</item>
+        <item>Between</item>
+        <item>Changed</item>
+        <item>Unchanged</item>
+        <item>Increased</item>
+        <item>Decreased</item>
+        <item>Unknown initial value</item>
+    </string-array>
+    <string name="cheat_aligned">Aligned</string>
+    <string name="cheat_value">Value</string>
+    <string name="cheat_value_and">and</string>
+    <string name="cheat_hex_values">Hex values</string>
+    <string name="cheat_range_from">From (hex)</string>
+    <string name="cheat_range_to">To (hex)</string>
+    <string name="cheat_new_search">New Search</string>
+    <string name="cheat_next_search">Next Search</string>
+    <string name="cheat_reset">Reset</string>
+    <string name="cheat_prev">Prev</string>
+    <string name="cheat_page_next">Next</string>
+    <string name="cheat_searching">Searching...</string>
+    <string name="cheat_invalid_value">Not a valid number for this type</string>
+    <string name="cheat_invalid_range">Range end must be above range start</string>
+    <string name="cheat_invalid_address">Not a valid hex address</string>
+    <string name="cheat_no_search">No search yet - press New Search first</string>
+    <string name="cheat_need_history">Too many results last time to remember their values. Narrow them down with a value comparison (Equals, Greater than, ...) first.</string>
+    <string name="cheat_invalid_search">Invalid search</string>
+    <string name="cheat_hint">Type the value you see in the game and press New Search. Change it in the game, come back and press Next Search. Repeat until a few addresses are left.</string>
+    <string name="cheat_results">%1$s result(s) in %2$d ms</string>
+    <string name="cheat_no_results">No results left. Press Reset, then start a new search.</string>
+    <string name="cheat_too_many">%1$s result(s) - too many to list. Keep searching to narrow them down.</string>
+    <string name="cheat_too_many_no_history">Too many results to list or to remember their values. Keep searching with a value comparison (Equals, Less than, ...).</string>
+    <string name="cheat_unknown_hint">Every address in range is a candidate. Change the value in the game, then press Next Search with Changed / Increased / Decreased / Unchanged.</string>
+    <string name="cheat_unknown_no_history">Too many candidate addresses to keep track of. Narrow them down first with a value comparison (Equals, Greater than, ...), or a smaller range.</string>
+    <string name="cheat_page">Page %1$d of %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">Add to cheats (frozen)</string>
+    <string name="cheat_result_write">Write a value here</string>
+    <string name="cheat_written">Written</string>
+    <string name="cheat_write_failed">Write failed - the address is not writable</string>
+    <string name="cheat_added">Added %1$s</string>
+    <string name="cheat_add">Add cheat</string>
+    <string name="cheat_edit">Edit cheat</string>
+    <string name="cheat_name">Name</string>
+    <string name="cheat_address">Address (hex)</string>
+    <string name="cheat_enabled">Enabled</string>
+    <string name="cheat_freeze">Freeze</string>
+    <string name="cheat_freeze_hint">Freeze: keep writing the value, 20 times a second. Not frozen: write once when enabled or when the value changes.</string>
+    <string name="cheat_summary">%1$d cheat(s) for this game</string>
+    <string name="cheat_none">No cheats saved for this game yet</string>
+    <string name="cheat_remove_all">Remove all</string>
+    <string name="cheat_remove_all_confirm">Delete every cheat of this game?</string>
+    <string name="cheat_delete_confirm">Delete cheat \"%s\"?</string>
+    <string name="cheat_now">now: %1$s</string>
+    <string name="cheat_row_hint">Tap to edit, long-press to delete</string>
+    <string name="game_not_found_title">Game not found</string>
+    <string name="game_not_found_message">The game files can\'t be found. The game folder may have been renamed or moved.\n\nChoose the game folder again, then pull down to refresh the game list.</string>
+    <string name="game_dir_repick">Choose game folder</string>
+
     <string name="phone_vibration">Phone Vibration</string>
 
     <string name="save_state">Save State</string>

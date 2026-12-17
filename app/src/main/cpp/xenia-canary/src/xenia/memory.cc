@@ -2492,6 +2492,22 @@ bool PhysicalHeap::TriggerCallbacks(
   return true;
 }
 
+uint32_t PhysicalHeap::GetAccessWatches(uint32_t address) const {
+  uint32_t heap_relative_address = address - heap_base_;
+  if (heap_relative_address >= heap_size_) {
+    return 0;
+  }
+  uint32_t system_page =
+      (heap_relative_address + host_address_offset()) >> system_page_shift_;
+  if (system_page >= system_page_count_) {
+    return 0;
+  }
+  uint64_t bit = uint64_t(1) << (system_page & 63);
+  const SystemPageFlagsBlock& flags = system_page_flags_[system_page >> 6];
+  return ((flags.notify_on_invalidation & bit) ? 1u : 0u) |
+         ((flags.notify_on_read & bit) ? 2u : 0u);
+}
+
 uint32_t PhysicalHeap::GetPhysicalAddress(uint32_t address) const {
   assert_true(address >= heap_base_);
   address -= heap_base_;

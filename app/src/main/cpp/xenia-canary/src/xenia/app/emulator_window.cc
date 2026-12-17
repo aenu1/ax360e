@@ -27,6 +27,7 @@
 
 #include "xenia/app/console_settings_dialog.h"
 #include "xenia/app/content_list_dialog.h"
+#include "xenia/app/cheat_dialog.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
@@ -168,6 +169,16 @@ DEFINE_uint64(ss_test, 0,
               "Auto save-state to savestate/test.sav after N seconds, restore "
               "15s later.",
               "Debug");
+
+// 金手指窗口的自动测试:游戏启动 N 秒后先搜一遍内存(浮点 1.0),再打开窗口,
+// 配合截图脚本(t/thr/game_shots.py)不用手点就能看界面。
+DEFINE_uint64(cheat_dialog_test, 0,
+              "Open the cheat window after a sample search N seconds after "
+              "launch.",
+              "Debug");
+// cheat_dialog_test 显示哪一页:0 搜索,1 金手指(会加三条样例条目,20 秒后删掉)。
+DEFINE_uint64(cheat_dialog_test_tab, 0,
+              "Tab for cheat_dialog_test: 0 search, 1 cheats.", "Debug");
 
 // Guest memory dump for offline analysis (disassembly etc.): log
 // [dump_guest_va, +dump_guest_len) as hex, dump_guest_
@@ -360,6 +371,61 @@ void EmulatorWindow::OnEmulatorInitialized() {
     if (ss_thread) {
       ss_thread->set_name("ax360e ss_test");
       ss_test_thread_ = std::move(ss_thread);
+    }
+  }
+
+  // Guest memory hex-dump for offline disassembly/analysis. The
+  // second region (va2) fires in the same delayed thread so two related
+  // areas (e.g. a global pointer + its target) land in one log snapshot.
+  if (cvars::cheat_dialog_test) {
+    EmulatorWindow* self = this;
+    auto cheat_thread = threading::Thread::Create({}, [self] {
+      std::this_thread::sleep_for(
+          std::chrono::seconds(cvars::cheat_dialog_test));
+      auto* engine = self->emulator()->cheat_engine();
+      std::vector<uint32_t> sample_ids;
+      if (engine && engine->title_id()) {
+        xe::cheat::ScanRequest request;
+        request.type = xe::cheat::ValueType::kF32;
+        request.value = 0x3F800000;  // 1.0f
+        const auto status = engine->FirstSearch(request);
+        const auto state = engine->GetScanState();
+        XELOGI("cheat_dialog_test: search -> {}, {} result(s)", int(status),
+               state.count);
+        if (cvars::cheat_dialog_test_tab == 1 && state.listable &&
+            state.count > 0) {
+          // 金手指页要有几行才看得出排版:拿搜到的头三个地址各加一条。
+          static const char* const kSampleNames[] = {"Sample (frozen)",
+                                                     "Sample (write once)",
+                                                     "Sample (off)"};
+          const auto items = engine->GetResults(0, 3);
+          for (size_t i = 0; i < items.size(); ++i) {
+            xe::cheat::CheatEntry entry;
+            entry.name = kSampleNames[i % 3];
+            entry.address = items[i].address;
+            entry.type = request.type;
+            entry.value = items[i].value;
+            entry.enabled = i < 2;
+            entry.frozen = i == 0;
+            if (auto added = engine->AddCheat(entry)) {
+              sample_ids.push_back(added->id);
+            }
+          }
+        }
+      }
+      const bool cheats_tab = cvars::cheat_dialog_test_tab == 1;
+      self->app_context().CallInUIThread(
+          [self, cheats_tab]() { self->ToggleCheatDialog(cheats_tab); });
+      // 样例条目只留 20 秒(删掉后条目表为空,存盘文件也跟着清掉)。
+      if (!sample_ids.empty()) {
+        std::this_thread::sleep_for(std::chrono::seconds(20));
+        for (uint32_t id : sample_ids) {
+          engine->RemoveCheat(id);
+        }
+      }
+    });
+    if (cheat_thread) {
+      cheat_thread->set_name("ax360e cheat_dialog_test");
     }
   }
 
@@ -994,6 +1060,15 @@ bool EmulatorWindow::Initialize() {
   }
   main_menu->AddChild(std::move(savestate_menu));
 
+  // Cheat menu: 游戏内金手指(内存搜索、写入、锁定)。
+  auto cheat_menu = MenuItem::Create(MenuItem::Type::kPopup, "&Cheat");
+  {
+    cheat_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "&Cheat Engine...", "Ctrl+E",
+        [this]() { ToggleCheatDialog(); }));
+  }
+  main_menu->AddChild(std::move(cheat_menu));
+
   // Profile Menu
   auto profile_menu = MenuItem::Create(MenuItem::Type::kPopup, "&Profile");
   {
@@ -1258,6 +1333,12 @@ void EmulatorWindow::OnKeyDown(ui::KeyEvent& e) {
         return;
       }
       FileOpen();
+    } break;
+    case ui::VirtualKey::kE: {
+      if (!e.is_ctrl_pressed()) {
+        return;
+      }
+      ToggleCheatDialog();
     } break;
     case ui::VirtualKey::kMultiply: {
       CpuTimeScalarReset();
@@ -1987,6 +2068,22 @@ void EmulatorWindow::ToggleContentListDialog() {
       content_list_dialog_.release();
     } else {
       content_list_dialog_.reset();
+    }
+  }
+}
+
+void EmulatorWindow::ToggleCheatDialog(bool show_cheats_tab) {
+  if (!cheat_dialog_) {
+    cheat_dialog_ =
+        std::make_unique<CheatDialog>(imgui_drawer_.get(), *this);
+    if (show_cheats_tab) {
+      cheat_dialog_->SelectCheatsTab();
+    }
+  } else {
+    if (cheat_dialog_->IsClosing()) {
+      cheat_dialog_.release();
+    } else {
+      cheat_dialog_.reset();
     }
   }
 }
@@ -2743,6 +2840,10 @@ void EmulatorWindow::ClearDialogs() {
 
   if (content_list_dialog_) {
     content_list_dialog_.reset();
+  }
+
+  if (cheat_dialog_) {
+    cheat_dialog_.reset();
   }
 
   if (xmp_config_dialog_) {

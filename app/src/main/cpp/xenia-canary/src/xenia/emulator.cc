@@ -41,6 +41,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
 #include "xenia/base/system.h"
+#include "xenia/cheat_engine.h"
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/backend/null_backend.h"
 #include "xenia/cpu/cpu_flags.h"
@@ -178,6 +179,9 @@ Emulator::Emulator(const std::filesystem::path& command_line,
 
 Emulator::~Emulator() {
   // Note that we delete things in the reverse order they were initialized.
+
+  // 先停金手指的回写线程,再去动内存和各子系统。
+  cheat_engine_.reset();
 
   // Give the systems time to shutdown before we delete them.
   if (graphics_system_) {
@@ -361,6 +365,9 @@ X_STATUS Emulator::Setup(
   // Initialize emulator fallback exception handling last.
   ExceptionHandler::Install(Emulator::ExceptionCallbackThunk, this);
 
+  // 金手指引擎放最后建:它的回写线程一起来就会访问内存和存读档阶段。
+  cheat_engine_ = std::make_unique<cheat::CheatEngine>(this, storage_root_);
+
   return result;
 }
 
@@ -373,6 +380,9 @@ X_STATUS Emulator::TerminateTitle() {
   title_id_ = std::nullopt;
   title_name_ = "";
   title_version_ = "";
+  if (cheat_engine_) {
+    cheat_engine_->NotifyTitle(0, "");
+  }
   on_terminate();
   return X_STATUS_SUCCESS;
 }
@@ -2257,6 +2267,9 @@ bool SoftPauseActive() {
   return StatePhaseNow() == 2;
 }
 
+// 放在平台条件编译之外:Windows 上金手指的回写线程也要靠它避开存读档。
+int Emulator::SavestatePhase() { return StatePhaseNow(); }
+
 #if XE_PLATFORM_AX360E
 // Android pause state. Raw SuspendThread-based pausing (upstream
 // Emulator::Pause) freezes guest threads at arbitrary points - possibly
@@ -2270,8 +2283,6 @@ namespace {
 FrozenThreads g_pause_frozen;
 bool g_pause_frozen_valid = false;
 }  // namespace
-
-int Emulator::SavestatePhase() { return StatePhaseNow(); }
 
 bool (*Emulator::surface_available)() = nullptr;
 
@@ -3633,6 +3644,12 @@ SavestateResult Emulator::LoadState(const std::filesystem::path& path) {
     }
   }
 
+  // 读档可能把游戏换掉了(启动器 xex 的存档、别的游戏的存档):让金手指
+  // 引擎按恢复后的游戏重新对一遍。只是记一笔,不在这里读写文件。
+  if (cheat_engine_) {
+    cheat_engine_->NotifyTitle(title_id_.value_or(0), title_name_);
+  }
+
 #if XE_PLATFORM_AX360E
   // Release the global lock before waking the restored threads (they were
   // created suspended). They may still block on the caller's freeze level
@@ -3970,6 +3987,10 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   title_id_ = std::nullopt;
   title_name_ = "";
   title_version_ = "";
+  if (cheat_engine_) {
+    // 旧游戏的金手指表先收起来,新游戏的等下面 title id 定了再换上。
+    cheat_engine_->NotifyTitle(0, "");
+  }
   display_window_->SetIcon(nullptr, 0);
 
   // Allow xam to request module loads.
@@ -4201,6 +4222,9 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   }
   main_thread_ = main_thread;
   on_launch(title_id_.value(), title_name_);
+  if (cheat_engine_) {
+    cheat_engine_->NotifyTitle(title_id_.value(), title_name_);
+  }
 
   // Plugins must be loaded after calling LaunchModule() and
   // FinishLoadingUserModule() which will apply TUs and patching to the main

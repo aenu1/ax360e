@@ -128,9 +128,11 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
 
   bool IsDrawingDialogs() const { return dialog_loop_next_index_ != SIZE_MAX; }
   void DetachIfLastWindowRemoved();
+  // 把手柄状态喂给界面;传全零的状态等于把所有手柄键置成松开。
+  void FeedGamepadState(const hid::X_INPUT_GAMEPAD& gamepad);
   void UpdateGamepads();
-  // Hijacks gamepad input from the guest while at least one dialog is shown,
-  // and hands it back to the guest when no dialogs are left.
+  // Hijacks gamepad input from the guest while at least one dialog that wants
+  // gamepad navigation is shown, and hands it back to the guest otherwise.
   void UpdateGamepadHijackState();
   // Presenter attachment helpers - the drawer stays attached while the FPS
   // overlay is enabled even without any dialogs or notifications.
@@ -148,6 +150,8 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   hid::InputSystem* input_system_ = nullptr;
 
   std::function<void(uint8_t)> onGuidePressFunction_;
+  // 上一帧有没有把手柄按键喂给界面(停止喂的时候要把它们置成松开)。
+  bool gamepad_fed_ = false;
   // All currently-attached dialogs that get drawn.
   std::vector<ImGuiDialog*> dialogs_;
 

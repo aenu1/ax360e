@@ -101,6 +101,7 @@ DEFINE_bool(discord, false, "Enable Discord rich presence", "General");
 extern JavaVM* g_jvm;
 namespace ae{
     extern std::unique_ptr<xe::ui::WindowedApp> g_windowed_app;
+    void notify_game_not_found(const std::string& uri);
 }
 
 namespace ae {
@@ -712,6 +713,15 @@ void EmulatorApp::emu_thr_main() {
         std::unique_ptr<DocumentFile> file =
                 DocumentFile::find(g_jvm,uri);
 
+        // 游戏文件不在了(游戏目录被改名/移动)。以前这里不判空直接解引用:缺页被 xenia 的
+        // 信号处理器接住又不处理,同一条指令无限重触发,模拟器线程卡死、界面一直黑着。
+        // 现在不启动游戏,由 Java 那边弹框提示(重选游戏目录 / 退出)。
+        if (!file) {
+            XELOGE("launch: game document not found: {}", path);
+            ae::notify_game_not_found(path);
+            return;
+        }
+
         std::string name = file->getName();
 
 
@@ -912,6 +922,7 @@ namespace ae{
     static jmethodID g_mid_show_soft_input=nullptr;
     static jmethodID g_mid_hide_soft_input=nullptr;
     static jmethodID g_mid_on_gamepad_rumble=nullptr;
+    static jmethodID g_mid_game_not_found=nullptr;
 
     static JNIEnv* get_jni_env(){
         JNIEnv* env=nullptr;
@@ -938,11 +949,25 @@ namespace ae{
         env->CallStaticVoidMethod(g_class_EmulatorActivity,g_mid_hide_soft_input);
     }
 
-    void set_activity_jni_cache(jclass cls,jmethodID show,jmethodID hide,jmethodID rumble){
+    void set_activity_jni_cache(jclass cls,jmethodID show,jmethodID hide,jmethodID rumble,
+                                jmethodID game_not_found){
         g_class_EmulatorActivity=cls;
         g_mid_show_soft_input=show;
         g_mid_hide_soft_input=hide;
         g_mid_on_gamepad_rumble=rumble;
+        g_mid_game_not_found=game_not_found;
+    }
+
+    // ---- Game-not-found bridge (launch failure -> Java dialog) ----
+    // Called on the emulator UI thread; the Java side only posts to the UI
+    // thread of the activity and returns.
+    void notify_game_not_found(const std::string& uri){
+        if(!g_class_EmulatorActivity||!g_mid_game_not_found) return;
+        JNIEnv* env=get_jni_env();
+        if(!env) return;
+        jstring js=env->NewStringUTF(uri.c_str());
+        env->CallStaticVoidMethod(g_class_EmulatorActivity,g_mid_game_not_found,js);
+        env->DeleteLocalRef(js);
     }
 
     // ---- Gamepad rumble bridge (AndroidInputDriver::SetState -> Java) ----
@@ -1124,6 +1149,13 @@ int cache_ax360e_activity_jni(JNIEnv* env){
     }
     // Rumble bridge is optional: must not break library loading.
     jmethodID mid_rumble=env->GetStaticMethodID(gcls,"on_gamepad_rumble","(II)V");
-    ae::set_activity_jni_cache(gcls,mid_show,mid_hide,mid_rumble);
+    if(!mid_rumble) env->ExceptionClear();
+    // Game-not-found bridge is optional too.
+    jmethodID mid_missing=env->GetStaticMethodID(gcls,"show_game_not_found","(Ljava/lang/String;)V");
+    if(!mid_missing){
+        env->ExceptionClear();
+        LOGW("EmulatorActivity.show_game_not_found not found: launch failures will only be logged");
+    }
+    ae::set_activity_jni_cache(gcls,mid_show,mid_hide,mid_rumble,mid_missing);
     return JNI_OK;
 }

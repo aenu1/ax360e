@@ -1,6 +1,87 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
+
+    <!-- 游戏内金手指:内存搜索 / 写入 / 锁定 -->
+    <string name="cheat_menu">金手指</string>
+    <string name="cheat_title">金手指</string>
+    <string name="cheat_tab_search">搜索</string>
+    <string name="cheat_tab_cheats">金手指列表</string>
+    <string name="cheat_close">关闭</string>
+    <string name="cheat_col_header">地址          原值   \u2192  现值</string>
+    <string name="cheat_no_game">没有正在运行的游戏</string>
+    <string-array name="cheat_types">
+        <item>字节 (u8)</item>
+        <item>2 字节 (u16)</item>
+        <item>4 字节 (u32)</item>
+        <item>8 字节 (u64)</item>
+        <item>单精度浮点 (f32)</item>
+        <item>双精度浮点 (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>等于</item>
+        <item>不等于</item>
+        <item>大于</item>
+        <item>大于等于</item>
+        <item>小于</item>
+        <item>小于等于</item>
+        <item>介于</item>
+        <item>变化了</item>
+        <item>没变</item>
+        <item>变大了</item>
+        <item>变小了</item>
+        <item>未知初始值</item>
+    </string-array>
+    <string name="cheat_aligned">对齐</string>
+    <string name="cheat_value">数值</string>
+    <string name="cheat_value_and">到</string>
+    <string name="cheat_hex_values">十六进制显示</string>
+    <string name="cheat_range_from">起始地址 (hex)</string>
+    <string name="cheat_range_to">结束地址 (hex)</string>
+    <string name="cheat_new_search">新搜索</string>
+    <string name="cheat_next_search">继续搜索</string>
+    <string name="cheat_reset">重置</string>
+    <string name="cheat_prev">上一页</string>
+    <string name="cheat_page_next">下一页</string>
+    <string name="cheat_searching">搜索中...</string>
+    <string name="cheat_invalid_value">这个类型下不是合法的数值</string>
+    <string name="cheat_invalid_range">结束地址要大于起始地址</string>
+    <string name="cheat_invalid_address">不是合法的十六进制地址</string>
+    <string name="cheat_no_search">还没有搜索过，请先点“新搜索”</string>
+    <string name="cheat_need_history">上次结果太多，记不住每个地址原来的值。请先用数值比较（等于、大于……）把范围缩小。</string>
+    <string name="cheat_invalid_search">无效的搜索</string>
+    <string name="cheat_hint">输入游戏里看到的数值，点“新搜索”；回游戏让数值变化，再回来点“继续搜索”，重复几次就能锁定地址。</string>
+    <string name="cheat_results">%1$s 个结果，用时 %2$d 毫秒</string>
+    <string name="cheat_no_results">没有结果了。点“重置”后重新搜索。</string>
+    <string name="cheat_too_many">%1$s 个结果，太多列不出来。继续搜索把它缩小。</string>
+    <string name="cheat_too_many_no_history">结果太多，列不出来也记不住原来的值。请用数值比较（等于、小于……）继续搜索。</string>
+    <string name="cheat_unknown_hint">范围内每个地址都是候选。回游戏让数值变化，再用“变化了 / 变大了 / 变小了 / 没变”继续搜索。</string>
+    <string name="cheat_unknown_no_history">候选地址太多，记不住。请先用数值比较（等于、大于……）或更小的地址范围缩小。</string>
+    <string name="cheat_page">第 %1$d / %2$d 页</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">加入金手指（锁定）</string>
+    <string name="cheat_result_write">在这里写入数值</string>
+    <string name="cheat_written">已写入</string>
+    <string name="cheat_write_failed">写入失败：这个地址不可写</string>
+    <string name="cheat_added">已添加 %1$s</string>
+    <string name="cheat_add">添加金手指</string>
+    <string name="cheat_edit">编辑金手指</string>
+    <string name="cheat_name">名称</string>
+    <string name="cheat_address">地址 (hex)</string>
+    <string name="cheat_enabled">启用</string>
+    <string name="cheat_freeze">锁定</string>
+    <string name="cheat_freeze_hint">锁定：每秒写 20 次，保持数值不变。不锁定：只在启用时或数值被改动时写一次。</string>
+    <string name="cheat_summary">这个游戏有 %1$d 条金手指</string>
+    <string name="cheat_none">这个游戏还没有保存金手指</string>
+    <string name="cheat_remove_all">全部删除</string>
+    <string name="cheat_remove_all_confirm">删除这个游戏的全部金手指？</string>
+    <string name="cheat_delete_confirm">删除金手指“%s”？</string>
+    <string name="cheat_now">当前：%1$s</string>
+    <string name="cheat_row_hint">点按编辑，长按删除</string>
+    <string name="game_not_found_title">找不到游戏文件</string>
+    <string name="game_not_found_message">找不到游戏文件了，游戏目录可能被改名或移动。\n\n请重新选择游戏目录，然后下拉刷新游戏列表。</string>
+    <string name="game_dir_repick">重新选择游戏目录</string>
+
     <string name="phone_vibration">设备模拟手柄震动</string>
 
     <string name="save_state">即时存档</string>

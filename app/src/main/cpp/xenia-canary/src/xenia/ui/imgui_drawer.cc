@@ -1025,64 +1025,8 @@ void ImGuiDrawer::DrawFpsOverlay(ImGuiIO& io) {
   ImGui::End();
 }
 
-void ImGuiDrawer::UpdateGamepads() {
-  if (!input_system_) {
-    return;
-  }
-
-  hid::X_INPUT_CAPABILITIES caps = {};
-
-  bool is_gamepad_connected = false;
-
-  for (uint8_t i = 0; i < XUserMaxUserCount; i++) {
-    if (input_system_->GetCapabilities(i, 1, &caps) == X_ERROR_SUCCESS) {
-      // Special case to skip keyboard being set in gamepad mode.
-      if (caps.gamepad.buttons == 0xFFFF &&
-          caps.vibration.left_motor_speed == 0 &&
-          caps.vibration.right_motor_speed == 0) {
-        continue;
-      }
-
-      is_gamepad_connected = true;
-      break;
-    }
-  }
-
+void ImGuiDrawer::FeedGamepadState(const hid::X_INPUT_GAMEPAD& gamepad) {
   auto& io = GetIO();
-
-  if (!is_gamepad_connected) {
-    io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
-    return;
-  }
-
-  uint8_t controller_to_poke = XUserIndexNone;
-  hid::X_INPUT_STATE gamepad_state;
-  for (uint8_t i = 0; i < XUserMaxUserCount; i++) {
-    // Use the hijack-bypassing getter - while dialogs are open, the regular
-    // GetState returns a neutral state to the guest and would give the UI
-    // empty input as well.
-    if (input_system_->GetStateUi(i, 1, &gamepad_state) == X_ERROR_SUCCESS) {
-      if (gamepad_state.gamepad.buttons != 0) {
-        controller_to_poke = i;
-        break;
-      }
-    }
-  }
-  if (controller_to_poke == XUserIndexNone) {
-    io.ClearInputKeys();
-    return;
-  }
-
-  io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-  hid::X_INPUT_GAMEPAD& gamepad = gamepad_state.gamepad;
-
-  // GUIDE BUTTON - More info needed
-  if (gamepad_state.gamepad.buttons ==
-      hid::X_INPUT_GAMEPAD_BUTTON::X_INPUT_GAMEPAD_GUIDE) {
-    if (onGuidePressFunction_) {
-      onGuidePressFunction_(controller_to_poke);
-    }
-  }
 
 #define IM_SATURATE(V) (V < 0.0f ? 0.0f : V > 1.0f ? 1.0f : V)
 #define MAP_BUTTON(KEY_NO, BUTTON_ENUM)                           \
@@ -1147,11 +1091,106 @@ void ImGuiDrawer::UpdateGamepads() {
 #undef MAP_ANALOG
 }
 
+void ImGuiDrawer::UpdateGamepads() {
+  if (!input_system_) {
+    return;
+  }
+
+  // 全零的手柄状态 = 所有手柄键松开。不用 io.ClearInputKeys:它会连键盘
+  // 按键和排队中的字符一起清掉,接着手柄的时候在对话框里就打不了字。
+  const hid::X_INPUT_GAMEPAD neutral_gamepad = {};
+  auto& io = GetIO();
+  auto release_gamepad_keys = [&]() {
+    if (gamepad_fed_) {
+      FeedGamepadState(neutral_gamepad);
+      gamepad_fed_ = false;
+    }
+  };
+
+  hid::X_INPUT_CAPABILITIES caps = {};
+
+  bool is_gamepad_connected = false;
+
+  for (uint8_t i = 0; i < XUserMaxUserCount; i++) {
+    if (input_system_->GetCapabilities(i, 1, &caps) == X_ERROR_SUCCESS) {
+      // Special case to skip keyboard being set in gamepad mode.
+      if (caps.gamepad.buttons == 0xFFFF &&
+          caps.vibration.left_motor_speed == 0 &&
+          caps.vibration.right_motor_speed == 0) {
+        continue;
+      }
+
+      is_gamepad_connected = true;
+      break;
+    }
+  }
+
+  if (!is_gamepad_connected) {
+    io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+    release_gamepad_keys();
+    return;
+  }
+
+  // 只有要手柄导航的对话框才把手柄交给界面;其余的(比如金手指窗口)让
+  // 游戏继续收手柄输入,玩家可以边玩边看数值。
+  bool feed_nav = false;
+  for (const ImGuiDialog* dialog : dialogs_) {
+    if (dialog->WantsGamepadNav()) {
+      feed_nav = true;
+      break;
+    }
+  }
+  if (!feed_nav) {
+    io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+    release_gamepad_keys();
+    return;
+  }
+  io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+
+  uint8_t controller_to_poke = XUserIndexNone;
+  hid::X_INPUT_STATE gamepad_state = {};
+  for (uint8_t i = 0; i < XUserMaxUserCount; i++) {
+    // Use the hijack-bypassing getter - while dialogs are open, the regular
+    // GetState returns a neutral state to the guest and would give the UI
+    // empty input as well.
+    if (input_system_->GetStateUi(i, 1, &gamepad_state) == X_ERROR_SUCCESS) {
+      if (gamepad_state.gamepad.buttons != 0) {
+        controller_to_poke = i;
+        break;
+      }
+    }
+  }
+  if (controller_to_poke == XUserIndexNone) {
+    // 没按任何键:把手柄键都置成松开。
+    release_gamepad_keys();
+    return;
+  }
+  gamepad_fed_ = true;
+  hid::X_INPUT_GAMEPAD& gamepad = gamepad_state.gamepad;
+
+  // GUIDE BUTTON - More info needed
+  if (gamepad_state.gamepad.buttons ==
+      hid::X_INPUT_GAMEPAD_BUTTON::X_INPUT_GAMEPAD_GUIDE) {
+    if (onGuidePressFunction_) {
+      onGuidePressFunction_(controller_to_poke);
+    }
+  }
+
+  FeedGamepadState(gamepad);
+}
+
 void ImGuiDrawer::UpdateGamepadHijackState() {
   if (!input_system_) {
     return;
   }
-  const bool hijack_needed = !dialogs_.empty();
+  // 抢手柄的条件和"把手柄喂给界面"的条件(见 UpdateGamepads)保持一致。
+  bool hijack_needed = false;
+  for (const ImGuiDialog* dialog : dialogs_) {
+    if (dialog->WantsGamepadNav()) {
+      hijack_needed = true;
+      break;
+    }
+  }
   if (input_system_->IsUiInputHijacked() != hijack_needed) {
     XELOGI("ImGui gamepad input hijack {}", hijack_needed ? "enabled" : "disabled");
     input_system_->SetUiInputHijack(hijack_needed);

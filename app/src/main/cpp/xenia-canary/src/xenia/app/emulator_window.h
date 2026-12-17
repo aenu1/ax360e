@@ -31,6 +31,7 @@ namespace app {
 
 class ConsoleSettingsDialog;
 class ContentListDialog;
+class CheatDialog;
 
 struct RecentTitleEntry {
   std::string title_name;
@@ -101,6 +102,8 @@ class EmulatorWindow {
   void ToggleXMPConfigDialog();
   void ToggleConsoleSettingsDialog();
   void ToggleContentListDialog();
+  // 游戏内金手指窗口(内存搜索/写入/锁定)。show_cheats_tab = 打开时显示金手指页。
+  void ToggleCheatDialog(bool show_cheats_tab = false);
 
   void SetHotkeysState(bool enabled) { disable_hotkeys_ = !enabled; }
 
@@ -333,6 +336,7 @@ class EmulatorWindow {
   std::unique_ptr<DisplayConfigDialog> display_config_dialog_;
   std::unique_ptr<ConsoleSettingsDialog> console_settings_dialog_;
   std::unique_ptr<ContentListDialog> content_list_dialog_;
+  std::unique_ptr<CheatDialog> cheat_dialog_;
   // Storing pointers and toggling dialog state is useful for broadcasting
   // messages back to guest.
   std::unique_ptr<ProfileConfigDialog> profile_config_dialog_;
