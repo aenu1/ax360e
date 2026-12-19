@@ -9,14 +9,25 @@
 
 #include "xenia/ui/imgui_drawer.h"
 
+#include <bitset>
 #include <cfloat>
+#include <cstdio>
+#include <iterator>
+#include <span>
 #include <typeinfo>
 #include <cstring>
 #include <ranges>
 
 #include "third_party/imgui/imgui.h"
+// stb_truetype, the font parser ImGui's atlas builder uses as well: to check
+// a user-picked font file and to size its atlas before ImGui bakes it. ImGui
+// keeps its copy private, so this compiles a second one into this file.
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "imgui/imstb_truetype.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/clock.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/frame_stats.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -385,27 +396,235 @@ static constexpr ImWchar font_glyph_ranges[] = {
     0,
 };
 
+// Glyphs of the user-supplied font (UI|custom_font_path). The font replaces
+// the built-in one, so it has to carry every script the UI may draw: game
+// strings (dialog titles, notifications, gamercards) go straight to ImGui.
+// Full CJK coverage is large (20k+ ideographs), so the groups are given up in
+// order when the atlas would get too big.
+static constexpr ImWchar custom_font_kana_ranges[] = {
+    0x3000, 0x30FF,  // CJK Symbols and Punctuation, Hiragana, Katakana
+    0x31F0, 0x31FF,  // Katakana Phonetic Extensions
+    0xFF00, 0xFFEF,  // Half-width and Full-width Forms
+    0,
+};
+static constexpr ImWchar custom_font_ideograph_ranges[] = {
+    0x4E00, 0x9FFF,  // CJK Unified Ideographs
+    0,
+};
+static constexpr ImWchar custom_font_hangul_ranges[] = {
+    0x3131, 0x3163,  // Hangul Compatibility Jamo
+    0xAC00, 0xD7A3,  // Hangul Syllables
+    0,
+};
+
+// A user font is packed into a 4096-pixel-wide atlas, preferably within the
+// soft budget and never beyond the hard one (a height every Vulkan GPU takes).
+constexpr int custom_font_atlas_width = 4096;
+constexpr double custom_font_atlas_soft_budget = 4096.0 * 3840.0;
+constexpr double custom_font_atlas_hard_budget = 4096.0 * 7680.0;
+
+// Code points of `range_sets` that the font really has, as ImGui glyph ranges
+// (one single-code-point range per glyph).
+static std::vector<ImWchar> CollectFontGlyphs(
+    const stbtt_fontinfo* font, std::initializer_list<const ImWchar*> range_sets) {
+  std::bitset<0x10000> wanted;
+  for (const ImWchar* ranges : range_sets) {
+    for (; ranges[0]; ranges += 2) {
+      for (ImWchar codepoint = ranges[0];
+           codepoint <= ranges[1] && codepoint != 0xFFFF; ++codepoint) {
+        wanted.set(codepoint);
+      }
+    }
+  }
+  std::vector<ImWchar> glyphs;
+  for (uint32_t codepoint = 0; codepoint < wanted.size(); ++codepoint) {
+    if (wanted.test(codepoint) &&
+        stbtt_FindGlyphIndex(font, static_cast<int>(codepoint))) {
+      glyphs.push_back(static_cast<ImWchar>(codepoint));
+      glyphs.push_back(static_cast<ImWchar>(codepoint));
+    }
+  }
+  glyphs.push_back(0);
+  return glyphs;
+}
+
+// Atlas area ImGui needs for these glyphs at this size, in pixels. Mirrors
+// the rectangle arithmetic of ImFontAtlasBuildWithStbTruetype (vertical
+// oversampling 1, the default glyph padding).
+static double EstimateFontAtlasSurface(const stbtt_fontinfo* font,
+                                       float font_size,
+                                       const std::vector<ImWchar>& glyphs,
+                                       int oversample_h) {
+  const float scale = stbtt_ScaleForPixelHeight(font, font_size);
+  double surface = 0.0;
+  for (size_t i = 0; glyphs[i]; i += 2) {
+    const int glyph_index = stbtt_FindGlyphIndex(font, glyphs[i]);
+    int x0, y0, x1, y1;
+    stbtt_GetGlyphBitmapBoxSubpixel(font, glyph_index, scale * oversample_h,
+                                    scale, 0.0f, 0.0f, &x0, &y0, &x1, &y1);
+    surface += double(x1 - x0 + oversample_h) * double(y1 - y0 + 1);
+  }
+  return surface;
+}
+
+// `groups` as one ImGui glyph range list, without duplicates.
+static std::vector<ImWchar> MergeFontGlyphGroups(
+    std::span<const std::vector<ImWchar>* const> groups) {
+  std::bitset<0x10000> merged;
+  std::vector<ImWchar> glyphs;
+  for (const std::vector<ImWchar>* group : groups) {
+    for (auto it = group->begin(); it != group->end() - 1; it += 2) {
+      if (!merged.test(*it)) {
+        merged.set(*it);
+        glyphs.push_back(*it);
+        glyphs.push_back(*it);
+      }
+    }
+  }
+  glyphs.push_back(0);
+  return glyphs;
+}
+
 bool ImGuiDrawer::LoadCustomFont(ImGuiIO& io, ImFontConfig& font_config,
                                  float font_size) {
   if (cvars::custom_font_path.empty()) {
     return false;
   }
-
-  if (!std::filesystem::exists(cvars::custom_font_path)) {
-    return false;
+  // A CJK font is baked at one size only: InitializeFonts() is called again
+  // with the title size, which reuses it.
+  if (custom_font_cjk_) {
+    return true;
   }
 
   const std::string font_path = xe::path_to_utf8(cvars::custom_font_path);
-  ImFont* font = io.Fonts->AddFontFromFileTTF(font_path.c_str(), font_size,
-                                              &font_config, font_glyph_ranges);
 
-  io.Fonts->Build();
-
-  if (!font->IsLoaded()) {
-    XELOGE("Failed to load custom font: {}", font_path);
-    io.Fonts->Clear();
+  // The file is picked by the user: check it before the atlas builder sees
+  // it, a font that fails to load in there is an assert, not an error.
+  FILE* font_file = xe::filesystem::OpenFile(cvars::custom_font_path, "rb");
+  if (!font_file) {
+    XELOGW("Unable to open custom font: {}", font_path);
     return false;
   }
+  xe::filesystem::Seek(font_file, 0, SEEK_END);
+  const int64_t font_data_size = xe::filesystem::Tell(font_file);
+  xe::filesystem::Seek(font_file, 0, SEEK_SET);
+  void* font_data =
+      font_data_size > 100 && font_data_size <= 512 * 1024 * 1024
+          ? IM_ALLOC(static_cast<size_t>(font_data_size))
+          : nullptr;
+  if (!font_data ||
+      fread(font_data, 1, static_cast<size_t>(font_data_size), font_file) !=
+          static_cast<size_t>(font_data_size)) {
+    XELOGE("Failed to load custom font: {} ({} bytes)", font_path,
+           font_data_size);
+    fclose(font_file);
+    IM_FREE(font_data);
+    return false;
+  }
+  fclose(font_file);
+
+  const auto* font_bytes = static_cast<const unsigned char*>(font_data);
+  stbtt_fontinfo font_info;
+  const int font_offset =
+      stbtt_GetFontOffsetForIndex(font_bytes, font_config.FontNo);
+  if (font_offset < 0 ||
+      !stbtt_InitFont(&font_info, font_bytes, font_offset)) {
+    XELOGE("Failed to load custom font: {} (not a TrueType or OpenType font)",
+           font_path);
+    IM_FREE(font_data);
+    return false;
+  }
+
+  // The last-resort ideographs are the ones ImGui treats as common: Joyo and
+  // the 2500 most used Simplified Chinese characters.
+  enum GlyphGroup {
+    kLatin,
+    kKana,
+    kIdeographs,
+    kHangul,
+    kCommonIdeographs,
+    kGlyphGroupCount,
+  };
+  const std::vector<ImWchar> glyph_groups[] = {
+      CollectFontGlyphs(&font_info, {font_glyph_ranges}),
+      CollectFontGlyphs(&font_info, {custom_font_kana_ranges}),
+      CollectFontGlyphs(&font_info, {custom_font_ideograph_ranges}),
+      CollectFontGlyphs(&font_info, {custom_font_hangul_ranges}),
+      CollectFontGlyphs(
+          &font_info,
+          {io.Fonts->GetGlyphRangesJapanese(),
+           io.Fonts->GetGlyphRangesChineseSimplifiedCommon()}),
+  };
+  custom_font_cjk_ = glyph_groups[kKana].size() > 1 ||
+                     glyph_groups[kIdeographs].size() > 1 ||
+                     glyph_groups[kHangul].size() > 1;
+
+  struct Plan {
+    std::initializer_list<GlyphGroup> groups;
+    int oversample_h;
+  };
+  // Best first: Hangul is given up before oversampling is.
+  const Plan plans[] = {
+      {{kLatin, kKana, kIdeographs, kHangul}, 2},
+      {{kLatin, kKana, kIdeographs}, 2},
+      {{kLatin, kKana, kIdeographs, kHangul}, 1},
+      {{kLatin, kKana, kIdeographs}, 1},
+      {{kLatin, kKana, kCommonIdeographs, kHangul}, 1},
+      {{kLatin, kKana, kCommonIdeographs}, 1},
+  };
+  // Group surfaces for oversampling 2 and 1, -1 = not measured yet.
+  double group_surfaces[kGlyphGroupCount][2];
+  for (auto& surfaces : group_surfaces) {
+    surfaces[0] = surfaces[1] = -1.0;
+  }
+  auto group_surface = [&](GlyphGroup group, int oversample_h) {
+    double& surface = group_surfaces[group][oversample_h == 2 ? 0 : 1];
+    if (surface < 0.0) {
+      surface = EstimateFontAtlasSurface(&font_info, font_size,
+                                         glyph_groups[group], oversample_h);
+    }
+    return surface;
+  };
+  auto first_plan_within = [&](double budget) {
+    for (const Plan& plan : plans) {
+      double surface = 0.0;
+      for (GlyphGroup group : plan.groups) {
+        surface += group_surface(group, plan.oversample_h);
+      }
+      if (surface <= budget) {
+        return &plan;
+      }
+    }
+    return static_cast<const Plan*>(nullptr);
+  };
+  const Plan* chosen = first_plan_within(custom_font_atlas_soft_budget);
+  if (!chosen) {
+    chosen = first_plan_within(custom_font_atlas_hard_budget);
+  }
+  if (!chosen) {
+    chosen = &plans[std::size(plans) - 1];
+  }
+
+  std::vector<const std::vector<ImWchar>*> chosen_groups;
+  for (GlyphGroup group : chosen->groups) {
+    chosen_groups.push_back(&glyph_groups[group]);
+  }
+  custom_font_glyph_ranges_.push_back(MergeFontGlyphGroups(chosen_groups));
+
+  font_config.OversampleH = chosen->oversample_h;
+  font_config.OversampleV = 1;
+  font_config.FontDataOwnedByAtlas = true;
+  std::snprintf(font_config.Name, sizeof(font_config.Name), "%s, %.0fpx",
+                xe::path_to_utf8(cvars::custom_font_path.filename()).c_str(),
+                font_size);
+  io.Fonts->TexDesiredWidth = custom_font_atlas_width;
+  io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+  io.Fonts->AddFontFromMemoryTTF(
+      font_data, static_cast<int>(font_data_size), font_size, &font_config,
+      custom_font_glyph_ranges_.back().data());
+  XELOGI("Loaded custom font: {} ({} glyphs, oversampling {}x)", font_path,
+         (custom_font_glyph_ranges_.back().size() - 1) / 2,
+         chosen->oversample_h);
   return true;
 }
 
@@ -541,6 +760,11 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
   font_config.PixelSnapH = true;
 
   bool is_font_loaded = LoadCustomFont(io, font_config, font_size);
+  if (custom_font_cjk_) {
+    // One baked size for a CJK user font, titles included.
+    return;
+  }
+
   if (!is_font_loaded) {
     is_font_loaded = LoadWindowsFont(io, font_config, font_size);
   }
@@ -561,11 +785,24 @@ void ImGuiDrawer::SetupFontTexture() {
   ImGuiIO& io = GetIO();
   unsigned char* pixels;
   int width, height;
+  // The atlas is only rasterized once, later immediate drawers reuse it.
+  const bool building_atlas = !io.Fonts->TexReady;
+  const uint64_t build_start =
+      building_atlas ? xe::Clock::QueryHostUptimeMillis() : 0;
   io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  if (building_atlas && !custom_font_glyph_ranges_.empty()) {
+    XELOGI("Custom font atlas: {}x{} pixels, built in {} ms", width, height,
+           xe::Clock::QueryHostUptimeMillis() - build_start);
+  }
   font_texture_ = immediate_drawer_->CreateTexture(
       width, height, ImmediateTextureFilter::kLinear, true,
       reinterpret_cast<uint8_t*>(pixels));
   io.Fonts->TexID = reinterpret_cast<ImTextureID>(font_texture_.get());
+  // The texture upload copied the pixels. The RGBA32 copy is four times the
+  // A8 atlas (a CJK user font fills a 4096x4096 one); GetTexDataAsRGBA32()
+  // rebuilds it from the A8 data when needed.
+  IM_FREE(io.Fonts->TexPixelsRGBA32);
+  io.Fonts->TexPixelsRGBA32 = nullptr;
 }
 
 void ImGuiDrawer::SetPresenter(Presenter* new_presenter) {

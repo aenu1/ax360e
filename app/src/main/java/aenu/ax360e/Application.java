@@ -23,6 +23,10 @@ public class Application extends android.app.Application{
     {
         return new File(get_internal_data_dir(),"driver");
     }
+    //设置里添加的自定义字体文件都拷到这里,配置里的字体路径指向这里的文件
+    public static File get_custom_font_dir(){
+        return new File(get_app_data_dir(),"font");
+    }
     public static File get_default_config_file(){
         return new File(Application.get_app_data_dir(),"default_config.toml");
     }

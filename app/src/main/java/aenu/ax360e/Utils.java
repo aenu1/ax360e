@@ -236,6 +236,32 @@ public class Utils {
         }
     }
 
+    //把选中的字体文件拷进字体目录(font_name 是显示名,来自文件选择器),成功后回调字体文件的绝对路径
+    static boolean install_custom_font(Activity ctx, Uri uri, String font_name, InstallCallback cb) {
+        try {
+            File font_dir = Application.get_custom_font_dir();
+            if (!font_dir.exists()) font_dir.mkdirs();
+            File font_file = new File(font_dir, font_name);
+
+            ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(uri, "r");
+            FileInputStream font_is = new FileInputStream(pfd.getFileDescriptor());
+            FileOutputStream font_os = new FileOutputStream(font_file);
+
+            byte[] buffer = new byte[16384];
+            int n;
+            while ((n = font_is.read(buffer)) != -1)
+                font_os.write(buffer, 0, n);
+            font_os.close();
+            font_is.close();
+            pfd.close();
+            cb.onInstallComplete(font_file.getAbsolutePath());
+            return true;
+        } catch (Exception e) {
+            Toast.makeText(ctx, e.toString(), Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
     static String read_file_as_str(File f) {
         try {
             FileInputStream in=new FileInputStream(f);

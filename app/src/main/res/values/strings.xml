@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">aX360e Free</string>
 
-
+    <string name="font_file_path_dialog_add_hint">Add Custom Font(*.ttf, *.ttc, *.otf)</string>
     <string name="cheat_menu">Cheats</string>
     <string name="cheat_title">Cheats</string>
     <string name="cheat_tab_search">Search</string>

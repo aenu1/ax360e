@@ -84,10 +84,9 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   }
 
   ImFont* GetTitleFont() {
-    if (!GetIO().Fonts->Fonts[1]->IsLoaded()) {
-      return GetIO().Fonts->Fonts[0];
-    }
-    return GetIO().Fonts->Fonts[1];
+    // With a CJK user font only the body size is baked and titles share it.
+    const auto& fonts = GetIO().Fonts->Fonts;
+    return fonts.Size > 1 ? fonts[1] : fonts[0];
   }
 
   void LoadInputSystem(hid::InputSystem* input_system);
@@ -171,6 +170,13 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   // detaching the presenter.
   std::unique_ptr<ImmediateTexture> font_texture_;
   std::unique_ptr<ImmediateTexture> locked_achievement_icon_;
+
+  // User font (UI|custom_font_path): the glyph ranges handed to ImGui have to
+  // stay alive until the atlas is built, one set per added size.
+  std::vector<std::vector<ImWchar>> custom_font_glyph_ranges_;
+  // The user font covers CJK: each baked size is tens of megabytes, so only
+  // the body size is baked.
+  bool custom_font_cjk_ = false;
 
   std::vector<std::unique_ptr<ImmediateTexture>> notification_icon_textures_;
 

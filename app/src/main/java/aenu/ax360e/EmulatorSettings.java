@@ -32,6 +32,8 @@ import aenu.preference.SeekBarPreference;
 
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 public class EmulatorSettings extends AppCompatActivity {
@@ -40,8 +42,17 @@ public class EmulatorSettings extends AppCompatActivity {
 
     static final int WARNING_COLOR=0xffff8000;
     static final String Vulkan$vulkan_lib_path="Vulkan|vulkan_lib_path";
+    static final String UI$custom_font_path="UI|custom_font_path";
 
     static final int REQUEST_CODE_SELECT_CUSTOM_DRIVER=6101;
+    static final int REQUEST_CODE_SELECT_CUSTOM_FONT=6102;
+
+    //字体文件按扩展名认(ttf/ttc/otf),不分大小写
+    static boolean is_font_file(String name){
+        if(name==null) return false;
+        String lower=name.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".ttf")||lower.endsWith(".ttc")||lower.endsWith(".otf");
+    }
     @SuppressLint("ValidFragment")
     public static class SettingsFragment extends PreferenceFragmentCompat implements
             Preference.OnPreferenceClickListener,Preference.OnPreferenceChangeListener{
@@ -496,6 +507,8 @@ public class EmulatorSettings extends AppCompatActivity {
 
             findPreference(Vulkan$vulkan_lib_path).setOnPreferenceClickListener(this);
             setup_costom_driver_library_path(config.load_config_entry(Vulkan$vulkan_lib_path));
+            findPreference(UI$custom_font_path).setOnPreferenceClickListener(this);
+            setup_custom_font_path(config.load_config_entry(UI$custom_font_path));
             if(!Emulator.get.support_custom_driver()){
                 findPreference(Vulkan$vulkan_lib_path).setEnabled(false);
             }
@@ -542,6 +555,10 @@ public class EmulatorSettings extends AppCompatActivity {
         public boolean onPreferenceClick(@NonNull Preference preference) {
             if(preference.getKey().equals(Vulkan$vulkan_lib_path)){
                 show_select_custom_driver_list();
+                return false;
+            }
+            if(preference.getKey().equals(UI$custom_font_path)){
+                show_select_custom_font_list();
                 return false;
             }
             if(preference instanceof PreferenceScreen){
@@ -646,6 +663,40 @@ public class EmulatorSettings extends AppCompatActivity {
             intent.setType("*/*");
             ((Activity)requireActivity()).startActivityForResult(intent, REQUEST_CODE_SELECT_CUSTOM_DRIVER);
         }
+        //字体目录里的字体文件列表:默认 / 已添加的字体 / 添加(选文件拷进字体目录)
+        void show_select_custom_font_list(){
+            File[] files=Application.get_custom_font_dir().listFiles();
+            List<File> fonts=new ArrayList<>();
+            if(files!=null){
+                for(File f:files){
+                    if(f.isFile()&&is_font_file(f.getName())) fonts.add(f);
+                }
+            }
+            String items[]=new String[fonts.size()+2];
+            items[0]=getString(R.string._default);
+            for(int i=0;i<fonts.size();i++){
+                items[i+1]=fonts.get(i).getName();
+            }
+            items[fonts.size()+1]=getString(R.string.font_file_path_dialog_add_hint);
+            create_list_dialog(getString(R.string.es_ui_custom_font_path), items, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    dialog.dismiss();
+                    if(which==0)
+                        setup_custom_font_path(null);
+                    else if(which==fonts.size()+1)
+                        request_select_custom_font_file();
+                    else
+                        setup_custom_font_path(fonts.get(which-1).getAbsolutePath());
+                }
+            });
+        }
+        void request_select_custom_font_file(){
+            Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            ((Activity)requireActivity()).startActivityForResult(intent, REQUEST_CODE_SELECT_CUSTOM_FONT);
+        }
         //键可能不在默认配置里，load 返回 null 时按隐含默认值处理
         boolean is_config_value_modify(String key,String cur_val){
             if(original_config==null) return false;
@@ -681,6 +732,19 @@ public class EmulatorSettings extends AppCompatActivity {
                 findPreference(key).setSummary(_default_path);
             else
                 findPreference(key).setSummary(new_path);
+        }
+        //空路径,或字体文件已经不在了(被删):回到内置的默认字体。
+        //摘要只显示文件名,完整路径一行放不下。
+        void setup_custom_font_path(String new_path) {
+            final String key=UI$custom_font_path;
+            if(new_path==null||new_path.isEmpty()||!new File(new_path).isFile()){
+                config.save_config_entry(key,"");
+                findPreference(key).setSummary(getString(R.string.es_hint_ui_custom_font_path));
+                return;
+            }
+
+            config.save_config_entry(key,new_path);
+            findPreference(key).setSummary(new File(new_path).getName());
         }
         @Override
         public boolean onPreferenceChange(@NonNull Preference preference, Object newValue) {
@@ -762,6 +826,10 @@ public class EmulatorSettings extends AppCompatActivity {
             case REQUEST_CODE_SELECT_CUSTOM_DRIVER:
                 if(file_name.endsWith(".zip"))
                     Utils.install_custom_driver_from_zip(this,uri,(path)->{ fragment.setup_costom_driver_library_path(path);});
+                break;
+            case REQUEST_CODE_SELECT_CUSTOM_FONT:
+                if(is_font_file(file_name))
+                    Utils.install_custom_font(this,uri,file_name,(path)->{ fragment.setup_custom_font_path(path);});
                 break;
         }
     }
