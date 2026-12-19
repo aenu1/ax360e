@@ -169,13 +169,9 @@ class Scheduler {
       int64_t(xe::Clock::kGuestClockTickNs);
 
   // 宿主时间 |t_ns|（steady clock 的纳秒数）时已经过去了多少个时钟拍，
-  // 从模拟器启动算起。
+  // 从模拟器启动算起。只用于记时间片；guest 睡眠和等待超时的拍网格是中断
+  // 时间那一套（见 Clock 和 TickWait）。
   static uint64_t TickIndexOf(uint64_t t_ns);
-  // |ticks| 拍时钟拍的 guest 睡眠或等待超时结束的宿主时间：正在走的
-  // 这一拍算第一拍。
-  static uint64_t TickDeadlineNs(uint32_t ticks);
-  // 包含 |t_ns| 的那一拍结束的宿主时间：定时器在那儿到期。
-  static uint64_t TickEndAfterNs(uint64_t t_ns);
 
   explicit Scheduler(KernelState* kernel_state);
   ~Scheduler();

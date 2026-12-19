@@ -21,6 +21,13 @@ namespace cpu {
 
 class Processor;
 
+// 给没有 ThreadState 的宿主线程（定时器线程、I/O 完成线程）用的 guest
+// 上下文：和线程自己的上下文一样分配（Windows 上在低 32 位是 0xE0000000 的
+// 地址上，PPCContext::TranslateVirtual 靠它认 0xE0000000 那个堆），由调用方
+// 自己填 kernel_state、virtual_membase 和 r13。分配不出来时返回空。
+ppc::PPCContext* AllocateHostContext();
+void FreeHostContext(ppc::PPCContext* context);
+
 class ThreadState {
  public:
   ThreadState(Processor* processor, uint32_t thread_id, uint32_t stack_base = 0,

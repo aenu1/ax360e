@@ -191,16 +191,6 @@ uint64_t Scheduler::TickIndexOf(uint64_t t_ns) {
   return t_ns > origin ? (t_ns - origin) / uint64_t(kClockTickNs) : 0;
 }
 
-uint64_t Scheduler::TickDeadlineNs(uint32_t ticks) {
-  return TickOriginNs() +
-         (TickIndexOf(HostTimeNs()) + ticks) * uint64_t(kClockTickNs);
-}
-
-uint64_t Scheduler::TickEndAfterNs(uint64_t t_ns) {
-  return TickOriginNs() +
-         (TickIndexOf(t_ns) + 1) * uint64_t(kClockTickNs);
-}
-
 Scheduler::Scheduler(KernelState* kernel_state)
     : kernel_state_(kernel_state), enabled_(cvars::guest_scheduler) {
   current_ = this;

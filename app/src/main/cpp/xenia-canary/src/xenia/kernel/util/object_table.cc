@@ -231,6 +231,9 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
     if (handle_entry != object->handles().end()) {
       object->handles().erase(handle_entry);
     }
+    if (object->handles().empty()) {
+      object->LastHandleClosed();
+    }
 
     XELOGD("Removed handle:{:08X} for {}", handle, typeid(*object).name());
 

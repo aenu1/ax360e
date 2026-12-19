@@ -75,6 +75,9 @@ class Clock {
   // sync and time-based game logic after the resume.
   static void PauseGuestClock();
   static void ResumeGuestClock();
+  // 客户机时钟正停着（两次调用之间）。靠自己的线程按客户机时间到期的东西
+  // 在这期间什么都不能推进。
+  static bool guest_clock_paused();
   // Savestate support: capture the accumulated guest tick counter
   // and the guest interrupt time, and rewind both on restore, so time-based
   // guest state (deadlines, fence watchdogs, animation clocks) resumes from
@@ -107,6 +110,13 @@ class Clock {
   static uint32_t QueryGuestUptimeMillis();
 
   static uint64_t QueryGuestInterruptTime();
+  // KeQueryInterruptTime 一拍走 10000（1ms），这是此刻的拍号。
+  static uint64_t QueryGuestInterruptTickCount() {
+    return QueryGuestInterruptTime() / 10000;
+  }
+  // 中断时间第一次报出第 |tick_index| 拍的宿主时刻（steady clock 纳秒）。
+  // 时钟停着时它不会到来。
+  static uint64_t GuestInterruptTickTimeNs(uint64_t tick_index);
 
   // Sets the system time of the guest.
   static void SetGuestSystemTime(uint64_t system_time);

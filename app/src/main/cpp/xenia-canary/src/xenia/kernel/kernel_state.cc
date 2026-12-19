@@ -90,6 +90,17 @@ KernelState::KernelState(Emulator* emulator)
 KernelState::~KernelState() {
   SetExecutableModule(nullptr);
 
+  // 最先停：它可能在跑 guest 的 DPC 例程，下面的东西一拆那些代码就不能碰了。
+  {
+    std::lock_guard<std::mutex> dpc_lock(dpc_mutex_);
+    dpc_stop_ = true;
+    dpc_queue_.clear();
+  }
+  dpc_cv_.notify_all();
+  if (dpc_thread_ready_.load(std::memory_order_acquire)) {
+    dpc_thread_->Wait(0, 0, 0, nullptr);
+  }
+
   if (dispatch_thread_running_) {
     dispatch_thread_running_ = false;
     dispatch_cond_.notify_all();
@@ -964,6 +975,12 @@ void KernelState::TerminateTitle() {
     }
   }
 
+  // 定时器排着的 DPC 不再跑；正在跑的那个等它跑完。等的时候不能攥着全局
+  // 临界区：DPC 例程调内核导出可能正等着它。
+  global_lock.unlock();
+  FlushDeferredDpcs();
+  global_lock.lock();
+
   // Third: Unload all user modules (including the executable).
   for (size_t i = 0; i < user_modules_.size(); i++) {
     user_modules_[i]->ReleaseHandle();
@@ -972,6 +989,12 @@ void KernelState::TerminateTitle() {
 
   // Release all objects in the object table.
   object_table_.PurgeAllObjects();
+
+  // 定时器的到期线程跟着退，读档恢复出来的定时器会排到新的一条上。
+  if (timer_queue_) {
+    timer_queue_->Stop();
+    timer_queue_.reset();
+  }
 
   // Unregister all notify listeners.
   notify_listeners_.clear();
@@ -1538,6 +1561,192 @@ void KernelState::EndDPCImpersonation(cpu::ppc::PPCContext* context,
   kpcr->current_irql = end_scope.previous_irql_;
   kpcr->prcb_data.dpc_active = 0;
 }
+bool KernelState::EnsureDpcThread() {
+  if (dpc_thread_ready_.load(std::memory_order_acquire)) {
+    return true;
+  }
+  std::lock_guard<std::mutex> create_lock(dpc_create_mutex_);
+  if (dpc_thread_ready_.load(std::memory_order_acquire)) {
+    return true;
+  }
+  // 它跑 guest 代码，调试器要能挂起它。
+  auto thread = object_ref<XHostThread>(new XHostThread(
+      this, 128 * 1024, 0,
+      [this]() {
+        DpcThreadMain();
+        return 0;
+      },
+      GetSystemProcess()));
+  thread->set_can_debugger_suspend(true);
+  thread->set_name("Ke DPC");
+  if (thread->Create() != X_STATUS_SUCCESS) {
+    XELOGE("Ke DPC: unable to create the DPC thread; deferred timer DPCs "
+           "will not run");
+    return false;
+  }
+  dpc_thread_ = thread;
+  dpc_thread_ready_.store(true, std::memory_order_release);
+  return true;
+}
+
+bool KernelState::CpuAtDispatchOrAbove(uint8_t cpu) {
+  auto global_lock = global_critical_region_.Acquire();
+  for (auto& [id, thread] : threads_by_id_) {
+    if (!thread->is_running() || !thread->is_guest_thread()) {
+      continue;
+    }
+    auto pcr = memory_->TranslateVirtual<X_KPCR*>(thread->pcr_ptr());
+    if (pcr->prcb_data.current_cpu == cpu &&
+        pcr->current_irql >= IRQL_DISPATCH) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool KernelState::QueueTimerDpc(uint32_t dpc_ptr, uint32_t arg1,
+                                uint32_t arg2, bool in_call) {
+  if (!dpc_ptr) {
+    return false;
+  }
+  auto* dpc = memory_->TranslateVirtual<XDPC*>(dpc_ptr);
+  if (!dpc) {
+    return false;
+  }
+  {
+    // KeInsertQueueDpc / KeRemoveQueueDpc 拿着这把锁看同一个标志。
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    if (dpc->selected_cpu_number) {
+      // 上一个还排着没跑：这一次到期不再排（真机 K8）。
+      return false;
+    }
+    dpc->arg1 = arg1;
+    dpc->arg2 = arg2;
+    // 排进去时这个字节是目标 CPU 号 + 1（真机如此）。定时器的 DPC 排给时钟
+    // 中断所在的 CPU 0，除非 KDPC 自己指定了别的（第 4 个字节，0 或 0x13 =
+    // 当前 CPU）。
+    const uint8_t desired = dpc->desired_cpu_number;
+    dpc->selected_cpu_number =
+        desired >= 1 && desired <= Scheduler::kCpuCount ? uint8_t(desired) : 1;
+  }
+  if (in_call) {
+    auto thread = XThread::GetCurrentThread();
+    if (!thread) {
+      assert_always();
+      return false;
+    }
+    auto thread_state = thread->thread_state();
+    {
+      auto global_lock = xe::global_critical_region::AcquireDirect();
+      // 跑之前先出队，同内核派发它时一样：例程可以把自己的 DPC 再排进去。
+      dpc->selected_cpu_number = 0;
+    }
+    xboxkrnl::xeKeRunDpcRoutine(thread_state->context(), thread_state,
+                                dpc_ptr, dpc->routine, dpc->context, arg1,
+                                arg2);
+    return true;
+  }
+  if (!EnsureDpcThread()) {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    dpc->selected_cpu_number = 0;
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(dpc_mutex_);
+    dpc_queue_.push_back(dpc_ptr);
+  }
+  dpc_cv_.notify_one();
+  return true;
+}
+
+void KernelState::DpcThreadMain() {
+  for (;;) {
+    uint32_t dpc_ptr;
+    uint32_t epoch;
+    {
+      std::unique_lock<std::mutex> lock(dpc_mutex_);
+      dpc_cv_.wait(lock, [this] { return dpc_stop_ || !dpc_queue_.empty(); });
+      if (dpc_stop_ && dpc_queue_.empty()) {
+        break;
+      }
+      dpc_ptr = dpc_queue_.front();
+      dpc_queue_.pop_front();
+      epoch = dpc_epoch_;
+      dpc_busy_ = true;
+    }
+    RunDeferredDpc(dpc_ptr, epoch);
+    {
+      std::lock_guard<std::mutex> lock(dpc_mutex_);
+      dpc_busy_ = false;
+    }
+    dpc_idle_cv_.notify_all();
+  }
+}
+
+void KernelState::RunDeferredDpc(uint32_t dpc_ptr, uint32_t epoch) {
+  auto thread = XThread::GetCurrentThread();
+  auto thread_state = thread->thread_state();
+  auto ppc_context = thread_state->context();
+  auto* dpc = memory_->TranslateVirtual<XDPC*>(dpc_ptr);
+  if (!dpc) {
+    return;
+  }
+  const uint8_t inserted = dpc->selected_cpu_number;
+  if (!inserted) {
+    // 排进来之后、跑之前被 KeRemoveQueueDpc 撤了，或者 KDPC 被重新初始化。
+    return;
+  }
+  const uint8_t cpu = inserted <= Scheduler::kCpuCount ? uint8_t(inserted - 1)
+                                                       : 0;
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> lock(dpc_mutex_);
+      if (dpc_stop_ || epoch != dpc_epoch_) {
+        return;
+      }
+    }
+    // 存档冻结、暂停、读档进行中（guest 内存正在被整体读走或写回来）不跑新的
+    // guest 代码。
+    if (Clock::guest_clock_paused() || SavestateFreezeActive(this)) {
+      xe::threading::Sleep(std::chrono::milliseconds(2));
+      continue;
+    }
+    if (!CpuAtDispatchOrAbove(cpu)) {
+      break;
+    }
+    // 这个 CPU 上有线程在 DISPATCH_LEVEL：排给它的 DPC 要等它降下来（真机
+    // K8）。降下来的那一刻要赶在同一个时钟拍里，所以盯得紧。
+    xe::threading::SleepUntilPrecise(uint64_t(int64_t(xe::threading::SteadyNowNs()) +
+                                              100000));
+  }
+  thread->SetActiveCpu(cpu);
+  uint32_t routine, context, arg1, arg2;
+  {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    if (!dpc->selected_cpu_number) {
+      return;
+    }
+    // 跑之前先出队，同内核派发它时一样：例程可以把自己的 DPC 再排进去。
+    dpc->selected_cpu_number = 0;
+    routine = dpc->routine;
+    context = dpc->context;
+    arg1 = dpc->arg1;
+    arg2 = dpc->arg2;
+  }
+  xboxkrnl::xeKeRunDpcRoutine(ppc_context, thread_state, dpc_ptr, routine,
+                              context, arg1, arg2);
+}
+
+void KernelState::FlushDeferredDpcs() {
+  std::unique_lock<std::mutex> lock(dpc_mutex_);
+  ++dpc_epoch_;
+  dpc_queue_.clear();
+  // 正在跑的（或者在等 CPU 降 IRQL 的）那个最多等 2 秒：卡死的 DPC 例程
+  // 不该卡住拆标题。
+  dpc_idle_cv_.wait_for(lock, std::chrono::seconds(2),
+                        [this] { return !dpc_busy_; });
+}
+
 void KernelState::EmulateCPInterruptDPC(uint32_t interrupt_callback,
                                         uint32_t interrupt_callback_data,
                                         uint32_t source, uint32_t cpu) {

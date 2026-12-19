@@ -16,6 +16,7 @@
 #include "xenia/base/assert.h"
 #include "xenia/base/math.h"
 #include "xenia/base/mutex.h"
+#include "xenia/base/threading.h"
 
 #if defined(_WIN32)
 
@@ -141,6 +142,8 @@ uint64_t UpdateGuestClock() {
   }
 }
 
+static uint64_t HostInterruptTimePrecise();
+
 // Offset of the current guest system file time relative to the guest base time.
 inline uint64_t QueryGuestSystemTimeOffset() {
   if (cvars::clock_no_scaling) {
@@ -149,8 +152,27 @@ inline uint64_t QueryGuestSystemTimeOffset() {
 
   auto guest_tick_count = UpdateGuestClock();
 
-  return guest_tick_count * guest_system_time_ratio_.first /
-         guest_system_time_ratio_.second;
+  const uint64_t continuous = guest_tick_count * guest_system_time_ratio_.first /
+                              guest_system_time_ratio_.second;
+  if (guest_time_scalar_ == 1.0) {
+    // 真机上系统时间和中断时间在同一个时钟中断里一起走（实测 64 拍里两者
+    // 各涨 640000，差值始终是常数），所以系统时间也是整拍步进的。不缩放
+    // 时两者的连续值本来就相同，直接取整拍的中断时间即可。
+    // 时钟停着的时候中断时间要到 ResumeGuestClock 才把这一段折进 offset，
+    // 这里先扣掉，系统时间照旧停在暂停的那一刻。
+    uint64_t elapsed_100ns;
+    if (guest_clock_paused_.load(std::memory_order_relaxed)) {
+      const uint64_t paused_at = guest_interrupt_pause_start_;
+      const uint64_t offset = guest_interrupt_offset_.load(std::memory_order_relaxed);
+      elapsed_100ns = paused_at > offset ? paused_at - offset : 0;
+    } else {
+      elapsed_100ns = HostInterruptTimePrecise() -
+                      guest_interrupt_offset_.load(std::memory_order_relaxed);
+    }
+    return elapsed_100ns * 100 / Clock::kGuestClockTickNs * 10000;
+  }
+  // 缩放时两者的速率不同，只能各自按拍步进。
+  return continuous / Clock::kGuestClockTickNs * 10000;
 }
 uint64_t Clock::QueryHostTickFrequency() {
 #if XE_CLOCK_RAW_AVAILABLE
@@ -179,6 +201,10 @@ static uint64_t HostInterruptTimePrecise() {
   const uint64_t frequency = Clock::QueryHostTickFrequency();
   return ticks / frequency * 10000000ull +
          (ticks % frequency) * 10000000ull / frequency;
+}
+
+bool Clock::guest_clock_paused() {
+  return guest_clock_paused_.load(std::memory_order_relaxed);
 }
 
 void Clock::PauseGuestClock() {
@@ -293,6 +319,37 @@ uint64_t Clock::QueryGuestInterruptTime() {
       guest_interrupt_offset_.load(std::memory_order_relaxed);
   // 每个时钟中断走一步 1ms，guest 读到的值里不会出现半拍。
   return elapsed * 100 / kGuestClockTickNs * 10000;
+}
+
+uint64_t Clock::GuestInterruptTickTimeNs(uint64_t tick_index) {
+  const uint64_t frequency = QueryHostTickFrequency();
+  const uint64_t now_ticks = QueryHostTickCount();
+  // QueryGuestInterruptTime 在 (宿主 tick 换算的 100ns 数 − offset) 达到
+  // tick_index * kGuestClockTickNs / 100 的那一拍报出第 tick_index 拍。
+  const uint64_t offset = guest_interrupt_offset_.load(std::memory_order_relaxed);
+  const uint64_t target_100ns =
+      offset + (tick_index * kGuestClockTickNs + 99) / 100;
+  // 最小的宿主 tick 数 ticks：ticks * 10000000 / frequency >= target_100ns，
+  // 也就是 ticks >= ceil(target_100ns * frequency / 10000000)。先拆出整秒
+  // 再乘，免得 64 位溢出。
+  const uint64_t whole = target_100ns / 10000000ull;
+  const uint64_t part = target_100ns % 10000000ull;
+  uint64_t due_ticks = whole * frequency + part * frequency / 10000000ull;
+  if (part * frequency % 10000000ull) {
+    ++due_ticks;
+  }
+  // 两个计数器各自取当前的差值换算成纳秒，不依赖它们的原点对齐。
+  int64_t delta_ns = 0;
+  if (due_ticks > now_ticks) {
+    const uint64_t d = due_ticks - now_ticks;
+    delta_ns = int64_t((d / frequency) * 1000000000ull +
+                       (d % frequency) * 1000000000ull / frequency);
+  } else {
+    const uint64_t d = now_ticks - due_ticks;
+    delta_ns = -int64_t((d / frequency) * 1000000000ull +
+                        (d % frequency) * 1000000000ull / frequency);
+  }
+  return uint64_t(int64_t(threading::SteadyNowNs()) + delta_ns);
 }
 
 uint32_t Clock::QueryGuestUptimeMillis() {

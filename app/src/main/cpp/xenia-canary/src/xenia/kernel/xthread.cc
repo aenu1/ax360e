@@ -11,6 +11,8 @@
 
 #if !XE_PLATFORM_WIN32
 #include <signal.h>
+
+#include <optional>
 #endif
 
 #include "xenia/base/byte_stream.h"
@@ -25,6 +27,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xscheduler.h"
+#include "xenia/kernel/xtimer.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xobject.h"
 #if XE_PLATFORM_AX360E
@@ -855,11 +858,23 @@ void XThread::LeaveCriticalRegion() {
 void XThread::EnqueueApc(uint32_t normal_routine, uint32_t normal_context,
                          uint32_t arg1, uint32_t arg2, uint32_t apc_mode,
                          bool internal_apc) {
+  const bool success = TryEnqueueApc(normal_routine, normal_context, arg1,
+                                     arg2, apc_mode, internal_apc);
+  xenia_assert(success);
+}
+
+bool XThread::TryEnqueueApc(uint32_t normal_routine, uint32_t normal_context,
+                            uint32_t arg1, uint32_t arg2, uint32_t apc_mode,
+                            bool internal_apc,
+                            std::function<void()> completion,
+                            uint32_t* out_apc_ptr) {
+  if (out_apc_ptr) {
+    *out_apc_ptr = 0;
+  }
   // 入队要借一份 guest 上下文：翻译地址，自旋锁记持有者、升降 IRQL。这里
   // 跑的不一定是入队的目标线程，所以不能用 this 的上下文，借调用线程
-  // 自己的；调用方是没有 ThreadState 的宿主线程时（POSIX 上定时器回调
-  // 跑在定时器线程里，I/O 完成也可能在宿主线程上），用内核状态给宿主
-  // 线程备的那份。
+  // 自己的；调用方是没有 ThreadState 的宿主线程时（定时器线程、I/O 完成
+  // 线程），用内核状态给宿主线程备的那份。
   auto* thread_state = cpu::ThreadState::Get();
   cpu::ppc::PPCContext* context =
       thread_state ? thread_state->context()
@@ -868,13 +883,25 @@ void XThread::EnqueueApc(uint32_t normal_routine, uint32_t normal_context,
     XELOGE("EnqueueApc: no guest context on a host thread, APC {:08X} "
            "dropped",
            normal_routine);
-    return;
+    return false;
   }
-  uint32_t success = xboxkrnl::xeNtQueueApcThread(
-      this->handle(), normal_routine, normal_context, arg1, arg2,
-      context, apc_mode, internal_apc);
+  const bool queued = xboxkrnl::xeNtQueueApcThread(
+                          this->handle(), normal_routine, normal_context, arg1,
+                          arg2, context, apc_mode, internal_apc,
+                          std::move(completion), out_apc_ptr) ==
+                      X_STATUS_SUCCESS;
+  return queued;
+}
 
-  xenia_assert(success == X_STATUS_SUCCESS);
+bool XThread::RemoveQueuedApc(uint32_t apc_ptr) {
+  auto* thread_state = cpu::ThreadState::Get();
+  cpu::ppc::PPCContext* context =
+      thread_state ? thread_state->context()
+                   : xboxkrnl::xeHostThreadContext(kernel_state());
+  if (!context) {
+    return false;
+  }
+  return xboxkrnl::xeRemoveQueuedApc(this, apc_ptr, context);
 }
 
 void XThread::SetCurrentThread() { current_xthread_tls_ = this; }
@@ -1347,10 +1374,12 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
     YieldExecution();
     return X_STATUS_SUCCESS;
   }
-  // 延迟是这么多个时钟拍，正在走的这一拍算第一拍：在某一拍的末尾结束
-  // （真机实测）。
-  const uint64_t deadline_ns =
-      Scheduler::TickDeadlineNs(uint32_t(timeout_ms));
+  // 延迟在某一拍的末尾结束，正在走的这一拍算第一拍（真机实测）。到期时间排进
+  // 定时器队列：同一拍里另有严格早到的到期会把它带到那一拍的开头，它自己到期
+  // 的下一拍也会触发定时器扫描。
+  std::optional<TickWait> tick_wait;
+  tick_wait.emplace(kernel_state(), uint32_t(timeout_ms));
+  const uint64_t deadline_ns = tick_wait->deadline_ns();
   if (scheduled) {
     kernel_state()->scheduler()->ThreadBlocked(this);
   }
@@ -1375,7 +1404,23 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
       }
     }
   } else {
-    xe::threading::SleepUntilPrecise(deadline_ns);
+    // 宿主这一侧照样用可警醒的睡眠：内核 APC 排过来时要把它叫醒。内核 APC
+    // 现在跑、延迟继续（同真机）；用户 APC 留着。
+    while (xe::threading::AlertableSleepUntilPrecise(deadline_ns) ==
+           xe::threading::SleepResult::kAlerted) {
+      if (scheduled) {
+        kernel_state()->scheduler()->ThreadReady(this, 0);
+      }
+      xboxkrnl::xeProcessKernelApcs(thread_state_->context());
+      if (xe::threading::SteadyNowNs() >= deadline_ns) {
+        break;
+      }
+      if (scheduled) {
+        kernel_state()->scheduler()->ThreadBlocked(this);
+      }
+    }
+    // 延迟结束时还挂着的内核 APC 在回到 guest 之前跑掉（同真机的调用返回路径）。
+    xboxkrnl::xeProcessKernelApcs(thread_state_->context());
   }
   if (scheduled) {
     kernel_state()->scheduler()->ThreadReady(this, 0);

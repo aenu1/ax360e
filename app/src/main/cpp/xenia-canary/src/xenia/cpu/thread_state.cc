@@ -143,6 +143,14 @@ ThreadState::~ThreadState() {
   }
 }
 
+ppc::PPCContext* AllocateHostContext() {
+  return static_cast<ppc::PPCContext*>(AllocateContext());
+}
+
+void FreeHostContext(ppc::PPCContext* context) {
+  FreeContext(context);
+}
+
 void ThreadState::Bind(ThreadState* thread_state) {
   thread_state_ = thread_state;
 }

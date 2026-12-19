@@ -7,6 +7,12 @@
  ******************************************************************************
  */
 
+#include <algorithm>
+#include <functional>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/base/atomic.h"
 #include "xenia/base/clock.h"
@@ -923,50 +929,56 @@ dword_result_t NtSetTimerEx_entry(dword_t timer_handle, lpqword_t due_time_ptr,
                                   lpvoid_t routine_ptr /*PTIMERAPCROUTINE*/,
                                   dword_t mode, lpvoid_t routine_arg,
                                   dword_t resume, dword_t period_ms,
-                                  lpdword_t unk_zero) {
+                                  lpdword_t previous_state_ptr) {
   // 0 入内核 APC 链，1 入用户 APC 链（同 NtSetTimer 的 ApcMode）。
   assert_true(mode == 0 || mode == 1);
-  assert_true(!unk_zero);
 
-  if (unk_zero) {
-    XELOGI("NtSetTimerEx: unk_zero is set!");
+  const int64_t due_time = static_cast<int64_t>(*due_time_ptr);
+
+  auto object = kernel_state()->object_table()->LookupObject<XObject>(timer_handle);
+  if (!object) {
+    return X_STATUS_INVALID_HANDLE;
   }
-
-  uint64_t due_time = *due_time_ptr;
-
-  X_STATUS result = X_STATUS_SUCCESS;
-
-  auto timer =
-      kernel_state()->object_table()->LookupObject<XTimer>(timer_handle);
-  if (timer) {
-    result =
-        timer->SetTimer(due_time, period_ms, routine_ptr.guest_address(),
-                        routine_arg.guest_address(), resume ? true : false,
-                        mode);
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  if (object->type() != XObject::Type::Timer) {
+    return X_STATUS_OBJECT_TYPE_MISMATCH;
   }
-
+  // 最后一个参数在真机上收一个字节：调用之前定时器是不是置着信号。
+  const X_STATUS result =
+      static_cast<XTimer*>(object.get())
+          ->SetTimer(due_time, period_ms, routine_ptr.guest_address(),
+                     routine_arg.guest_address(), resume ? true : false, mode,
+                     previous_state_ptr.guest_address());
+  // 当场到期的定时器排的是内核 APC 时，例程在这次调用返回前就跑（真机如此）。
+  xeProcessKernelApcs(nullptr);
   return result;
 }
 DECLARE_XBOXKRNL_EXPORT1(NtSetTimerEx, kThreading, kImplemented);
 
+// 真机上这个调用返回成功，但 ReturnLength 和缓冲区都不动。
+dword_result_t NtQueryTimer_entry(lpvoid_t, lpdword_t) {
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(NtQueryTimer, kThreading, kStub);
+
+// 线程的链上排着定时器的用户 APC 时调它（模式 1）返回 0，那个 APC 不送：
+// 真机如此（探针 D10）。这里同样什么都不送。
+dword_result_t KeTestAlertThread_entry(dword_t processor_mode) {
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(KeTestAlertThread, kThreading, kImplemented);
+
 dword_result_t NtCancelTimer_entry(dword_t timer_handle,
                                    lpdword_t current_state_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
-
-  auto timer =
-      kernel_state()->object_table()->LookupObject<XTimer>(timer_handle);
-  if (timer) {
-    result = timer->Cancel();
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  // 第二个参数在真机上收一个字节：取消的时候定时器是不是置着信号。
+  auto object = kernel_state()->object_table()->LookupObject<XObject>(timer_handle);
+  if (!object) {
+    return X_STATUS_INVALID_HANDLE;
   }
-  if (current_state_ptr) {
-    *current_state_ptr = 0;
+  if (object->type() != XObject::Type::Timer) {
+    return X_STATUS_OBJECT_TYPE_MISMATCH;
   }
-
-  return result;
+  return static_cast<XTimer*>(object.get())
+      ->Cancel(current_state_ptr.guest_address());
 }
 DECLARE_XBOXKRNL_EXPORT1(NtCancelTimer, kThreading, kImplemented);
 
@@ -1453,7 +1465,22 @@ uint32_t AllocHostKpcr(KernelState* kernel_state) {
 // 0xFF：真线程和它争锁时走“不同 CPU”的让出分支，不会去等一个不存在的
 // 占有者让出时间片；升降 IRQL 也只改它自己那份。
 cpu::ppc::PPCContext* xeHostThreadContext(KernelState* kernel_state) {
-  thread_local cpu::ppc::PPCContext host_context;
+  // 上下文必须是 AllocateHostContext 分配的那种：PPCContext::TranslateVirtual
+  // 在 Windows 上拿 this 的低 32 位当 0xE0000000 用，随便放一个（比如线程
+  // 局部变量）地址低了，系统堆里的地址就全被多加 0x1000，写到隔壁页去。
+  struct HostContext {
+    cpu::ppc::PPCContext* context = cpu::AllocateHostContext();
+    ~HostContext() {
+      if (context) {
+        cpu::FreeHostContext(context);
+      }
+    }
+  };
+  static thread_local HostContext holder;
+  cpu::ppc::PPCContext* host_context = holder.context;
+  if (!host_context) {
+    return nullptr;
+  }
   uint32_t kpcr_ptr =
       kernel_state->host_kpcr_ptr().load(std::memory_order_acquire);
   if (!kpcr_ptr) {
@@ -1477,17 +1504,45 @@ cpu::ppc::PPCContext* xeHostThreadContext(KernelState* kernel_state) {
   }
   // 每次都重新填：换过内核状态（读档）之后，旧值不能留在这份线程局部
   // 的上下文里。
-  std::memset(&host_context, 0, sizeof(host_context));
-  host_context.kernel_state = kernel_state;
-  host_context.virtual_membase = kernel_state->memory()->virtual_membase();
-  host_context.r[13] = kpcr_ptr;
-  return &host_context;
+  std::memset(host_context, 0, sizeof(*host_context));
+  host_context->kernel_state = kernel_state;
+  host_context->virtual_membase = kernel_state->memory()->virtual_membase();
+  host_context->r[13] = kpcr_ptr;
+  return host_context;
+}
+
+// xenia 自己排出去的 APC 的宿主侧收尾，按 XAPC 的 guest 地址登记。定时器
+// 用它知道排给某条线程的那一个 APC 已经跑完（内核里同一个 KAPC 排着的
+// 时候不能再排）。
+static std::mutex g_apc_completion_mutex;
+static std::unordered_map<uint32_t, std::function<void()>> g_apc_completions;
+
+static void RememberApcCompletion(uint32_t apc_ptr,
+                                  std::function<void()> completion) {
+  std::lock_guard<std::mutex> lock(g_apc_completion_mutex);
+  g_apc_completions.emplace(apc_ptr, std::move(completion));
+}
+
+static std::function<void()> TakeApcCompletion(uint32_t apc_ptr) {
+  std::function<void()> completion;
+  std::lock_guard<std::mutex> lock(g_apc_completion_mutex);
+  auto it = g_apc_completions.find(apc_ptr);
+  if (it != g_apc_completions.end()) {
+    completion = std::move(it->second);
+    g_apc_completions.erase(it);
+  }
+  return completion;
 }
 
 uint32_t xeNtQueueApcThread(uint32_t thread_handle, uint32_t apc_routine,
                             uint32_t apc_routine_context, uint32_t arg1,
                             uint32_t arg2, cpu::ppc::PPCContext* context,
-                            uint32_t apc_mode, bool internal_apc) {
+                            uint32_t apc_mode, bool internal_apc,
+                            std::function<void()> completion,
+                            uint32_t* out_apc_ptr) {
+  if (out_apc_ptr) {
+    *out_apc_ptr = 0;
+  }
   auto kernelstate = context->kernel_state;
   auto memory = kernelstate->memory();
   auto thread =
@@ -1512,10 +1567,44 @@ uint32_t xeNtQueueApcThread(uint32_t thread_handle, uint32_t apc_routine,
     memory->SystemHeapFree(apc_ptr);
     return X_STATUS_UNSUCCESSFUL;
   }
+  if (completion) {
+    RememberApcCompletion(apc_ptr, std::move(completion));
+  }
+  if (out_apc_ptr) {
+    *out_apc_ptr = apc_ptr;
+  }
   // no-op, just meant to awaken a sleeping alertable thread to process real
   // apcs
   thread->thread()->QueueUserCallback([]() {});
   return X_STATUS_SUCCESS;
+}
+
+bool xeRemoveQueuedApc(XThread* thread, uint32_t apc_ptr,
+                       cpu::ppc::PPCContext* ctx) {
+  auto kthread = ctx->TranslateVirtual<X_KTHREAD*>(thread->guest_object());
+  bool found = false;
+  const uint32_t unlocked_irql = xeKeKfAcquireSpinLock(ctx, &kthread->apc_lock);
+  for (unsigned apc_mode = 0; apc_mode < 2 && !found; ++apc_mode) {
+    for (auto&& entry : kthread->apc_lists[apc_mode].IterateForward(ctx)) {
+      if (static_cast<uint32_t>(ctx->HostToGuestVirtual(&entry)) == apc_ptr) {
+        util::XeRemoveEntryList(&entry.list_entry, ctx);
+        entry.enqueued = 0;
+        found = true;
+        break;
+      }
+    }
+  }
+  xeKeKfReleaseSpinLock(ctx, &kthread->apc_lock, unlocked_irql);
+  if (!found) {
+    return false;
+  }
+  // 锁外做：收尾回调（定时器的）会去拿别的锁。
+  auto completion = TakeApcCompletion(apc_ptr);
+  ctx->kernel_state->memory()->SystemHeapFree(apc_ptr);
+  if (completion) {
+    completion();
+  }
+  return true;
 }
 dword_result_t NtQueueApcThread_entry(dword_t thread_handle,
                                       lpvoid_t apc_routine,
@@ -1575,6 +1664,12 @@ static X_STATUS ProcessApcList(PPCContext* ctx, unsigned apc_mode,
 
     xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
     alert_status = X_STATUS_USER_APC;
+    // xenia 自己排的这个 APC 的收尾回调，例程跑完再调用。
+    std::function<void()> completion;
+    if (apc->kernel_routine == XAPC::kDummyKernelRoutine ||
+        apc->kernel_routine == XAPC::kDummyKernelRoutineInternal) {
+      completion = TakeApcCompletion(apc_ptr);
+    }
     if (apc->kernel_routine != XAPC::kDummyKernelRoutine &&
         apc->kernel_routine != XAPC::kDummyKernelRoutineInternal) {
       uint64_t kernel_args[] = {
@@ -1599,6 +1694,9 @@ static X_STATUS ProcessApcList(PPCContext* ctx, unsigned apc_mode,
       uint64_t normal_args[] = {normal_context, arg1, arg2};
       ctx->processor->Execute(ctx->thread_state, normal_routine, normal_args,
                               xe::countof(normal_args));
+    }
+    if (completion) {
+      completion();
     }
 
     unlocked_irql = xeKeKfAcquireSpinLock(ctx, &current_thread->apc_lock);
@@ -1642,6 +1740,7 @@ static void YankApcList(PPCContext* ctx, X_KTHREAD* current_thread,
 
   XAPC* result = nullptr;
   auto& user_apc_queue = current_thread->apc_lists[apc_mode];
+  std::vector<std::function<void()>> completions;
 
   if (user_apc_queue.empty(ctx)) {
     result = nullptr;
@@ -1649,11 +1748,23 @@ static void YankApcList(PPCContext* ctx, X_KTHREAD* current_thread,
     result = user_apc_queue.HeadObject(ctx);
     for (auto&& entry : user_apc_queue.IterateForward(ctx)) {
       entry.enqueued = 0;
+      // 这些 APC 不会再跑了；等着它们跑完的（定时器）就此放行。
+      if (entry.kernel_routine == XAPC::kDummyKernelRoutine ||
+          entry.kernel_routine == XAPC::kDummyKernelRoutineInternal) {
+        auto completion = TakeApcCompletion(
+            static_cast<uint32_t>(ctx->HostToGuestVirtual(&entry)));
+        if (completion) {
+          completions.push_back(std::move(completion));
+        }
+      }
     }
     util::XeRemoveEntryList(&user_apc_queue, ctx);
   }
 
   xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
+  for (auto& completion : completions) {
+    completion();
+  }
 
   if (rundown && result) {
     XAPC* current_entry = result;
@@ -1864,32 +1975,43 @@ dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
     auto thread = XThread::GetCurrentThread();
     if (thread) {
       auto thread_state = thread->thread_state();
-      auto ppc_context = thread_state->context();
-      auto kpcr = ppc_context->TranslateVirtualGPR<X_KPCR*>(ppc_context->r[13]);
-
-      // If we're already inside a DPC (reentrant KeInsertQueueDpc from a DPC
-      // routine), skip the impersonation — we're already at DISPATCH_IRQL.
-      bool already_in_dpc = kpcr->prcb_data.dpc_active != 0;
-
-      DPCImpersonationScope dpc_scope{};
-      if (!already_in_dpc) {
-        kernel_state()->BeginDPCImpersonation(ppc_context, dpc_scope);
-      }
-
-      uint64_t args[] = {dpc.guest_address(), (uint64_t)dpc->context,
-                         (uint64_t)arg1, (uint64_t)arg2};
-      kernel_state()->processor()->Execute(thread_state, routine, args,
-                                           xe::countof(args));
-
-      if (!already_in_dpc) {
-        kernel_state()->EndDPCImpersonation(ppc_context, dpc_scope);
-      }
+      xeKeRunDpcRoutine(thread_state->context(), thread_state,
+                        dpc.guest_address(), routine, dpc->context,
+                        (uint32_t)arg1, (uint32_t)arg2);
     }
   }
 
   return 1;
 }
 DECLARE_XBOXKRNL_EXPORT2(KeInsertQueueDpc, kThreading, kImplemented, kSketchy);
+
+void xeKeRunDpcRoutine(cpu::ppc::PPCContext* ppc_context,
+                       cpu::ThreadState* thread_state, uint32_t dpc_ptr,
+                       uint32_t routine, uint32_t context, uint32_t arg1,
+                       uint32_t arg2) {
+  if (!routine) {
+    return;
+  }
+  auto kpcr = ppc_context->TranslateVirtualGPR<X_KPCR*>(ppc_context->r[13]);
+
+  // If we're already inside a DPC (reentrant KeInsertQueueDpc from a DPC
+  // routine), skip the impersonation — we're already at DISPATCH_IRQL.
+  bool already_in_dpc = kpcr->prcb_data.dpc_active != 0;
+
+  DPCImpersonationScope dpc_scope{};
+  if (!already_in_dpc) {
+    kernel_state()->BeginDPCImpersonation(ppc_context, dpc_scope);
+  }
+
+  uint64_t args[] = {dpc_ptr, (uint64_t)context, (uint64_t)arg1,
+                     (uint64_t)arg2};
+  kernel_state()->processor()->Execute(thread_state, routine, args,
+                                       xe::countof(args));
+
+  if (!already_in_dpc) {
+    kernel_state()->EndDPCImpersonation(ppc_context, dpc_scope);
+  }
+}
 
 dword_result_t KeRemoveQueueDpc_entry(pointer_t<XDPC> dpc) {
   bool result = false;
@@ -2158,6 +2280,22 @@ void xeKeInitializeTimerEx(X_KTIMER* timer, uint32_t type, uint32_t proctype,
                            PPCContext* context) {
   xenia_assert(proctype < 3);
   xenia_assert(type == 0 || type == 1);
+  // 这块地址上已经挂着 xenia 的定时器对象：guest 在重新初始化同一个 KTIMER。
+  // 它就是同一个定时器——原先的安排撤掉，初始化完再把记号挂回去，之后用的
+  // 还是它（不然每初始化一次就多出一个对象）。别种对象的记号被下面的初始化
+  // 头链表抹掉，之后第一次用到时按定时器新建一个。
+  object_ref<XTimer> existing;
+  if (timer->header.wait_list.flink_ptr == kXObjSignature) {
+    auto object = kernel_state()->object_table()->LookupObject<XObject>(
+        timer->header.wait_list.blink_ptr);
+    if (object && object->type() == XObject::Type::Timer) {
+      auto timer_object = object.get<XTimer>();
+      if (timer_object->is_ke_timer()) {
+        timer_object->Retain();
+        existing.reset(timer_object);
+      }
+    }
+  }
   // other fields are unmodified, they must carry through multiple calls of
   // initialize
   timer->header.process_type = proctype;
@@ -2168,6 +2306,11 @@ void xeKeInitializeTimerEx(X_KTIMER* timer, uint32_t type, uint32_t proctype,
   util::XeInitializeListHead(&timer->header.wait_list, context);
   timer->due_time = 0;
   timer->period = 0;
+  timer->dpc = 0;
+  if (existing) {
+    existing->Reinitialize();
+    existing->RestashNativePointer();
+  }
 }
 
 void KeInitializeTimerEx_entry(pointer_t<X_KTIMER> timer, dword_t type,
@@ -2175,6 +2318,51 @@ void KeInitializeTimerEx_entry(pointer_t<X_KTIMER> timer, dword_t type,
   xeKeInitializeTimerEx(timer, type, proctype & 0xFF, context);
 }
 DECLARE_XBOXKRNL_EXPORT1(KeInitializeTimerEx, kThreading, kImplemented);
+
+uint32_t xeKeSetTimer(X_KTIMER* timer, int64_t due_time, uint32_t period_ms,
+                      uint32_t dpc_ptr) {
+  auto object = XObject::GetNativeObject<XTimer>(
+      kernel_state(), timer, X_OBJECT_TYPES::UndefinedObject);
+  if (!object) {
+    XELOGW("KeSetTimer: {:08X} is not an initialized KTIMER",
+           kernel_memory()->HostToGuestVirtual(timer));
+    return 0;
+  }
+  if (dpc_ptr) {
+    kernel_state()->EnsureDpcThread();
+  }
+  return object->KeSetTimer(due_time, period_ms, dpc_ptr) ? 1 : 0;
+}
+
+// DueTime 整个 64 位在 r4 里（内核用的是 64 位寄存器传参，不占 r4/r5 一
+// 对），KeSetTimer 的 Dpc 在 r5；KeSetTimerEx 的 Period 在 r5、Dpc 在 r6（真机
+// 实测，tmr_probe 的 K 组）。导出框架的参数解码只取每个寄存器的低 32 位，
+// 所以直接从上下文里取。
+dword_result_t KeSetTimer_entry(pointer_t<X_KTIMER> timer,
+                                const ppc_context_t& ctx) {
+  return xeKeSetTimer(timer, int64_t(ctx->r[4]), 0, uint32_t(ctx->r[5]));
+}
+DECLARE_XBOXKRNL_EXPORT1(KeSetTimer, kThreading, kImplemented);
+
+dword_result_t KeSetTimerEx_entry(pointer_t<X_KTIMER> timer,
+                                  const ppc_context_t& ctx) {
+  return xeKeSetTimer(timer, int64_t(ctx->r[4]), uint32_t(ctx->r[5]),
+                      uint32_t(ctx->r[6]));
+}
+DECLARE_XBOXKRNL_EXPORT1(KeSetTimerEx, kThreading, kImplemented);
+
+dword_result_t KeCancelTimer_entry(pointer_t<X_KTIMER> timer) {
+  auto object = XObject::GetNativeObject<XTimer>(
+      kernel_state(), timer, X_OBJECT_TYPES::UndefinedObject);
+  if (!object) {
+    XELOGW("KeCancelTimer: {:08X} is not an initialized KTIMER",
+           kernel_memory()->HostToGuestVirtual(timer));
+    return 0;
+  }
+  // 原先在定时器表里为 1（这次调用之后就不在了），已经到期或者没设定过为 0。
+  return object->KeCancelTimer() ? 1 : 0;
+}
+DECLARE_XBOXKRNL_EXPORT1(KeCancelTimer, kThreading, kImplemented);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

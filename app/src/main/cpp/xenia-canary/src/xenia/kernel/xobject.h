@@ -214,6 +214,8 @@ class XObject {
   X_STATUS Delete();
 
   virtual bool Save(ByteStream* stream) { return false; }
+  // 最后一个句柄被关掉了，对象本身的引用还没放完（还有别处拿着它）。
+  virtual void LastHandleClosed() {}
   static object_ref<XObject> Restore(KernelState* kernel_state, Type type,
                                      ByteStream* stream);
 
@@ -245,6 +247,10 @@ class XObject {
                                        void* native_ptr,
                                        X_OBJECT_TYPES as_type = UndefinedObject,
                                        bool already_locked = false);
+  // guest 的对象就在它自己的内存里（KeInitialize* 那种），guest 重新初始化了
+  // 那块内存、把记号抹掉了：把 xenia 对象的句柄记号再挂回表头，之后用的
+  // 还是这个对象。
+  void RestashNativePointer();
 
   // Priority increment stored by the most recent signal operation
   // (KeSetEvent, KeReleaseSemaphore, etc.).  Read by the waiter on wake

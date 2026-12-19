@@ -10,6 +10,7 @@
 #include "xenia/kernel/xobject.h"
 
 #include <atomic>
+#include <optional>
 
 #include "xenia/base/byte_stream.h"
 #include "xenia/kernel/kernel_state.h"
@@ -315,63 +316,79 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
   xe::threading::WaitResult result = xe::threading::WaitResult::kTimeout;
   XThread* waiting_thread = nullptr;
   const bool alertable_wait = alertable ? true : false;
-  if (timeout_ms == std::chrono::milliseconds(0)) {
-    result = xe::threading::Wait(wait_handle, alertable_wait, timeout_ms);
-    if (result == xe::threading::WaitResult::kUserCallback &&
-        xboxkrnl::xeDeliverApcs(nullptr, processor_mode) != X_STATUS_USER_APC) {
-      // 这个等待模式没有可投递的东西。
-      result = xe::threading::WaitResult::kTimeout;
+  const bool infinite = timeout_ms == std::chrono::milliseconds::max();
+  const bool blocking = timeout_ms != std::chrono::milliseconds(0);
+  std::optional<TickWait> tick_wait;
+  if (blocking && !infinite) {
+    tick_wait.emplace(kernel_state(), uint32_t(timeout_ms.count()));
+  }
+  const uint64_t deadline_ns = tick_wait ? tick_wait->deadline_ns() : 0;
+
+  // 先看对象。已经置了信号的等待立刻成功，不送 APC：真机上等待先被满足、APC
+  // 排在后面时也是这样（定时器到期时线程正可警醒地等着它自己），那个 APC 留在
+  // 队列里。
+  result = xe::threading::Wait(wait_handle, false,
+                               std::chrono::milliseconds(0));
+  if (result == xe::threading::WaitResult::kTimeout && alertable_wait) {
+    // 对象没置信号、等待要睡下去：可警醒的等待在睡前先送排着的 APC（同真机）。
+    // 不能只靠宿主的警醒：上一次等待被信号满足时宿主那边的警醒已经被消耗掉，
+    // 而 guest 的 APC 还排在链上。
+    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) == X_STATUS_USER_APC) {
+      return X_STATUS_USER_APC;
     }
-  } else {
-    result = xe::threading::Wait(wait_handle, alertable_wait,
-                                 std::chrono::milliseconds(0));
-    if (result == xe::threading::WaitResult::kTimeout) {
-      const bool infinite = timeout_ms == std::chrono::milliseconds::max();
-      // 超时是这么多个时钟拍，正在走的这一拍算第一拍：在某一拍的末尾结束
-      // （真机实测）。
-      const uint64_t deadline_ns = infinite
-                                       ? 0
-                                       : Scheduler::TickDeadlineNs(
-                                             uint32_t(timeout_ms.count()));
-      for (;;) {
-        waiting_thread = BeginKernelWait(timeout_ms, this);
-        if (infinite) {
-          result =
-              xe::threading::Wait(wait_handle, alertable_wait, timeout_ms);
-        } else {
-          result = xe::threading::WaitPrecise(
-              wait_handle, alertable_wait,
-              int64_t(deadline_ns) - int64_t(xe::threading::SteadyNowNs()));
-        }
-        if (result != xe::threading::WaitResult::kUserCallback ||
-            !alertable_wait) {
-          break;
-        }
-        // 宿主警醒只说明可能有 APC 在等。内核 APC 现在跑、等待继续；用户 APC
-        // 结束等待，但只限用户模式的等待（同真机）。
-        EndKernelWait(waiting_thread, 0);
-        waiting_thread = nullptr;
+  }
+  if (result == xe::threading::WaitResult::kTimeout && blocking) {
+    for (;;) {
+      waiting_thread = BeginKernelWait(timeout_ms, this);
+      // 宿主这一侧一律用可警醒的等待：内核 APC 排过来时要把等待叫醒。
+      if (infinite) {
+        result = xe::threading::Wait(wait_handle, true, timeout_ms);
+      } else {
+        result = xe::threading::WaitPrecise(
+            wait_handle, true,
+            int64_t(deadline_ns) - int64_t(xe::threading::SteadyNowNs()));
+      }
+      if (result != xe::threading::WaitResult::kUserCallback) {
+        break;
+      }
+      EndKernelWait(waiting_thread, 0);
+      waiting_thread = nullptr;
+      // 被叫醒只说明可能有 APC 在等。再看一眼对象：到期那一拍里先置信号、后排
+      // APC 的，等待以成功结束，APC 留着。
+      result = xe::threading::Wait(wait_handle, false,
+                                   std::chrono::milliseconds(0));
+      if (result != xe::threading::WaitResult::kTimeout) {
+        break;
+      }
+      if (alertable_wait) {
+        // 内核 APC 现在跑、等待继续；用户 APC 结束等待，但只限用户模式的
+        // 等待（同真机）。
         if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
             X_STATUS_USER_APC) {
           return X_STATUS_USER_APC;
         }
-        if (!infinite && xe::threading::SteadyNowNs() >= deadline_ns) {
-          return X_STATUS_TIMEOUT;
-        }
-        // 继续等：等超时的剩余部分，除非 APC 跑的时候对象已经被置了信号。
-        if (!infinite) {
-          timeout_ms = std::chrono::milliseconds(
-              (deadline_ns - xe::threading::SteadyNowNs() + 999999) / 1000000);
-        }
-        result = xe::threading::Wait(wait_handle, false,
-                                     std::chrono::milliseconds(0));
-        if (result == xe::threading::WaitResult::kTimeout) {
-          continue;
-        }
+      } else {
+        // 内核 APC 在不可警醒的等待里照样跑，等待继续（同真机）。
+        xboxkrnl::xeProcessKernelApcs(nullptr);
+      }
+      if (!infinite && xe::threading::SteadyNowNs() >= deadline_ns) {
+        return X_STATUS_TIMEOUT;
+      }
+      // 继续等：等超时的剩余部分，除非 APC 跑的时候对象已经被置了信号。
+      if (!infinite) {
+        timeout_ms = std::chrono::milliseconds(
+            (deadline_ns - xe::threading::SteadyNowNs() + 999999) / 1000000);
+      }
+      result = xe::threading::Wait(wait_handle, false,
+                                   std::chrono::milliseconds(0));
+      if (result != xe::threading::WaitResult::kTimeout) {
         break;
       }
     }
   }
+
+  // 等待结束时还挂着的内核 APC 在回到 guest 之前跑掉（同真机的调用返回路径）。
+  xboxkrnl::xeProcessKernelApcs(nullptr);
 
   switch (result) {
     case xe::threading::WaitResult::kSuccess:
@@ -405,42 +422,61 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
   timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(), timeout_ms);
-  // 同 XObject::Wait：可警醒等待被警醒打断时投递 APC，然后接着等剩下的
-  // 时间。信号对象只在第一轮置一次信号，之后只剩等待本身。
+  // 同 XObject::Wait：先看对象，被叫醒时也一样；然后才轮到 APC，投递完接着等
+  // 剩下的时间。信号对象只在第一轮置一次信号，之后只剩等待本身。
   const bool alertable_wait = alertable ? true : false;
   const bool infinite = timeout_ms == std::chrono::milliseconds::max();
-  const uint64_t start_ns = xe::threading::SteadyNowNs();
-  const int64_t total_ns =
-      infinite ? 0 : int64_t(timeout_ms.count()) * 1000000;
+  const bool blocking = timeout_ms != std::chrono::milliseconds(0);
+  std::optional<TickWait> tick_wait;
+  if (blocking && !infinite) {
+    tick_wait.emplace(wait_object->kernel_state(),
+                      uint32_t(timeout_ms.count()));
+  }
+  const uint64_t deadline_ns = tick_wait ? tick_wait->deadline_ns() : 0;
   XThread* waiting_thread = nullptr;
   xe::threading::WaitResult result;
-  bool first = true;
+  // 先置信号对象，再看等待的对象：已经置了信号的等待立刻成功，不送 APC
+  // （同 XObject::Wait）。信号只置这一次，之后只剩等待本身。
+  result = xe::threading::SignalAndWait(signal_object->GetWaitHandle(),
+                                        wait_object->GetWaitHandle(), false,
+                                        std::chrono::milliseconds(0));
+  if (result == xe::threading::WaitResult::kTimeout && alertable_wait) {
+    // 要睡下去了：可警醒的等待在睡前先送排着的 APC（同 XObject::Wait）。
+    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) == X_STATUS_USER_APC) {
+      return X_STATUS_USER_APC;
+    }
+  }
   for (;;) {
     waiting_thread = BeginKernelWait(timeout_ms, nullptr);
-    if (first) {
-      first = false;
-      result = xe::threading::SignalAndWait(
-          signal_object->GetWaitHandle(), wait_object->GetWaitHandle(),
-          alertable_wait, timeout_ms);
-    } else {
-      result = xe::threading::Wait(wait_object->GetWaitHandle(),
-                                  alertable_wait, timeout_ms);
-    }
-    if (result != xe::threading::WaitResult::kUserCallback ||
-        !alertable_wait) {
+    // 宿主这一侧一律用可警醒的等待：内核 APC 排过来时要把等待叫醒。
+    result = xe::threading::Wait(wait_object->GetWaitHandle(), true,
+                                 timeout_ms);
+    if (result != xe::threading::WaitResult::kUserCallback) {
       break;
     }
     EndKernelWait(waiting_thread, 0);
     waiting_thread = nullptr;
-    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
-        X_STATUS_USER_APC) {
-      return X_STATUS_USER_APC;
+    // 被叫醒只说明可能有 APC 在等。先看对象：已经置了信号的等待以成功结束，
+    // APC 留在队列里（同真机）。
+    result = xe::threading::Wait(wait_object->GetWaitHandle(), false,
+                                 std::chrono::milliseconds(0));
+    if (result != xe::threading::WaitResult::kTimeout) {
+      break;
+    }
+    if (alertable_wait) {
+      // 内核 APC 现在跑、等待继续；用户 APC 结束等待，但只限用户模式的
+      // 等待（同真机）。
+      if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
+          X_STATUS_USER_APC) {
+        return X_STATUS_USER_APC;
+      }
+    } else {
+      // 内核 APC 在不可警醒的等待里照样跑，等待继续（同真机）。
+      xboxkrnl::xeProcessKernelApcs(nullptr);
     }
     int64_t remaining_ns =
         infinite ? 1
-                 : total_ns -
-                       (int64_t(xe::threading::SteadyNowNs()) -
-                        int64_t(start_ns));
+                 : int64_t(deadline_ns) - int64_t(xe::threading::SteadyNowNs());
     if (remaining_ns <= 0) {
       result = xe::threading::WaitResult::kTimeout;
       break;
@@ -449,6 +485,9 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
         infinite ? std::chrono::milliseconds::max()
                  : std::chrono::milliseconds((remaining_ns + 999999) / 1000000);
   }
+
+  // 等待结束时还挂着的内核 APC 在回到 guest 之前跑掉（同真机的调用返回路径）。
+  xboxkrnl::xeProcessKernelApcs(nullptr);
 
   switch (result) {
     case xe::threading::WaitResult::kSuccess:
@@ -494,53 +533,82 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
                         TimeoutTicksToMs(*opt_timeout)))
                   : std::chrono::milliseconds::max();
   timeout_ms = AdjustWaitTimeout(XThread::GetCurrentThread(), timeout_ms);
-  // 同 XObject::Wait：可警醒等待被警醒打断时投递 APC，然后接着等剩下的
-  // 时间。
+  // 同 XObject::Wait：先看对象，被叫醒时也一样；然后才轮到 APC，投递完接着等
+  // 剩下的时间。
   const bool alertable_wait = alertable ? true : false;
   const bool infinite = timeout_ms == std::chrono::milliseconds::max();
-  const uint64_t start_ns = xe::threading::SteadyNowNs();
-  const int64_t total_ns =
-      infinite ? 0 : int64_t(timeout_ms.count()) * 1000000;
-  const auto wait_once =
-      [&]() -> std::pair<xe::threading::WaitResult, size_t> {
+  const bool blocking = timeout_ms != std::chrono::milliseconds(0);
+  std::optional<TickWait> tick_wait;
+  if (blocking && !infinite) {
+    tick_wait.emplace(objects[0]->kernel_state(),
+                      uint32_t(timeout_ms.count()));
+  }
+  const uint64_t deadline_ns = tick_wait ? tick_wait->deadline_ns() : 0;
+  using WaitOutcome = std::pair<xe::threading::WaitResult, size_t>;
+  const auto wait_once = [&](bool host_alertable,
+                            std::chrono::milliseconds timeout) -> WaitOutcome {
     if (wait_type) {
-      return xe::threading::WaitAny(wait_handles, count, alertable_wait,
-                                    timeout_ms);
+      return xe::threading::WaitAny(wait_handles, count, host_alertable,
+                                    timeout);
     }
     return std::make_pair(
-        xe::threading::WaitAll(wait_handles, count, alertable_wait,
-                               timeout_ms),
+        xe::threading::WaitAll(wait_handles, count, host_alertable, timeout),
         size_t(0));
   };
   XThread* waiting_thread = nullptr;
-  std::pair<xe::threading::WaitResult, size_t> result;
-  for (;;) {
-    waiting_thread = BeginKernelWait(timeout_ms, nullptr);
-    result = wait_once();
-    if (result.first != xe::threading::WaitResult::kUserCallback ||
-        !alertable_wait) {
-      break;
-    }
-    EndKernelWait(waiting_thread, 0);
-    waiting_thread = nullptr;
-    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
-        X_STATUS_USER_APC) {
+  // 先看对象。已经置了信号的等待立刻成功，不送 APC（同 XObject::Wait）。
+  WaitOutcome result = wait_once(false, std::chrono::milliseconds(0));
+  if (result.first == xe::threading::WaitResult::kTimeout && alertable_wait) {
+    // 要睡下去了：可警醒的等待在睡前先送排着的 APC（同 XObject::Wait）。
+    if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) == X_STATUS_USER_APC) {
       return X_STATUS_USER_APC;
     }
-    int64_t remaining_ns =
-        infinite ? 1
-                 : total_ns -
-                       (int64_t(xe::threading::SteadyNowNs()) -
-                        int64_t(start_ns));
-    if (remaining_ns <= 0) {
-      result.first = xe::threading::WaitResult::kTimeout;
-      break;
-    }
-    timeout_ms = infinite
-                     ? std::chrono::milliseconds::max()
-                     : std::chrono::milliseconds((remaining_ns + 999999) /
-                                                 1000000);
   }
+  if (result.first == xe::threading::WaitResult::kTimeout && blocking) {
+    for (;;) {
+      waiting_thread = BeginKernelWait(timeout_ms, nullptr);
+      // 宿主这一侧一律用可警醒的等待：内核 APC 排过来时要把等待叫醒。
+      result = wait_once(true, timeout_ms);
+      if (result.first != xe::threading::WaitResult::kUserCallback) {
+        break;
+      }
+      EndKernelWait(waiting_thread, 0);
+      waiting_thread = nullptr;
+      // 被叫醒只说明可能有 APC 在等。先看对象：已经置了信号的等待以成功结束，
+      // APC 留在队列里（同真机）。
+      result = wait_once(false, std::chrono::milliseconds(0));
+      if (result.first != xe::threading::WaitResult::kTimeout) {
+        break;
+      }
+      if (alertable_wait) {
+        // 内核 APC 现在跑、等待继续；用户 APC 结束等待，但只限用户模式的
+        // 等待（同真机）。
+        if (xboxkrnl::xeDeliverApcs(nullptr, processor_mode) ==
+            X_STATUS_USER_APC) {
+          return X_STATUS_USER_APC;
+        }
+      } else {
+        // 内核 APC 在不可警醒的等待里照样跑，等待继续（同真机）。
+        xboxkrnl::xeProcessKernelApcs(nullptr);
+      }
+      int64_t remaining_ns = infinite
+                                 ? 1
+                                 : int64_t(deadline_ns) -
+                                       int64_t(xe::threading::SteadyNowNs());
+      if (remaining_ns <= 0) {
+        result.first = xe::threading::WaitResult::kTimeout;
+        break;
+      }
+      timeout_ms = infinite
+                       ? std::chrono::milliseconds::max()
+                       : std::chrono::milliseconds((remaining_ns + 999999) /
+                                                   1000000);
+    }
+  }
+
+  // 等待结束时还挂着的内核 APC 在回到 guest 之前跑掉（同真机的调用返回路径）。
+  xboxkrnl::xeProcessKernelApcs(nullptr);
+
 
   X_STATUS status;
   uint32_t boost_increment = 0;
@@ -657,6 +725,19 @@ void XObject::SetNativePointer(uint32_t native_ptr, bool uninitialized) {
   guest_object_ptr_ = native_ptr;
 }
 
+void XObject::RestashNativePointer() {
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  StashHandle(memory()->TranslateVirtual<X_DISPATCH_HEADER*>(guest_object_ptr_),
+              handle());
+}
+
+namespace {
+bool IsTimerType(X_OBJECT_TYPES type) {
+  return type == X_OBJECT_TYPES::TimerNotificationObject ||
+         type == X_OBJECT_TYPES::TimerSynchronizationObject;
+}
+}  // namespace
+
 object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
                                              void* native_ptr,
                                              X_OBJECT_TYPES as_type,
@@ -691,12 +772,19 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
     result = kernel_state->object_table()
                  ->LookupObject<XObject>(handle, true)
                  .release();
-    if (result) {
+    if (result && IsTimerType(type) &&
+        result->type() != XObject::Type::Timer) {
+      // 这块地址以前挂过别种对象，guest 现在把 KTIMER 放在了这儿：那个不能
+      // 用，下面按定时器新建一个。
+      result->Release();
+      result = nullptr;
+    } else if (result) {
       // The only place the guest hands us a raw dispatch header, so the only
       // place a direct write to it can be picked up.
       result->SyncFromGuest();
     }
-  } else {
+  }
+  if (!result) {
     // First use, create new.
     // https://www.nirsoft.net/kernel_struct/vista/KOBJECTS.html
     switch (type) {
@@ -718,12 +806,17 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
         assert_true(success);
         result = sem;
       } break;
+      case X_OBJECT_TYPES::TimerNotificationObject:
+      case X_OBJECT_TYPES::TimerSynchronizationObject: {
+        // guest 自己的 KTIMER（KeSetTimer / KeWaitForSingleObject 按指针用它）。
+        auto timer = new XTimer(kernel_state);
+        timer->InitializeNative(native_ptr, header);
+        result = timer;
+      } break;
       case X_OBJECT_TYPES::ProcessObject:
       case X_OBJECT_TYPES::QueueObject:
       case X_OBJECT_TYPES::ThreadObject:
       case X_OBJECT_TYPES::Spare1Object:
-      case X_OBJECT_TYPES::TimerNotificationObject:
-      case X_OBJECT_TYPES::TimerSynchronizationObject:
       case X_OBJECT_TYPES::ApcObject:
       case X_OBJECT_TYPES::DpcObject:
       case X_OBJECT_TYPES::DeviceQueueObject:

@@ -10,10 +10,13 @@
 #ifndef XENIA_KERNEL_KERNEL_STATE_H_
 #define XENIA_KERNEL_KERNEL_STATE_H_
 
+#include <atomic>
 #include <bitset>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <list>
+#include <mutex>
 #include <vector>
 
 #include "xenia/base/bit_map.h"
@@ -34,6 +37,7 @@
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xevent.h"
+#include "xenia/kernel/xtimer.h"
 #include "xenia/vfs/virtual_file_system.h"
 
 namespace xe {
@@ -208,6 +212,9 @@ class KernelState {
   // Access must be guarded by the global critical region.
   util::ObjectTable* object_table() { return &object_table_; }
 
+  // 定时器到期排队的那条队列（xtimer.h）。标题拆掉时放开它。
+  std::shared_ptr<TimerQueue>& timer_queue() { return timer_queue_; }
+
   const KernelVersion* GetKernelVersion() const { return &kernel_version_; }
 
   uint32_t GetSystemProcess() const {
@@ -331,6 +338,19 @@ class KernelState {
   void EndDPCImpersonation(cpu::ppc::PPCContext* context,
                            DPCImpersonationScope& end_scope);
 
+  // Ke 定时器（KTIMER + KDPC）到期时排它的 DPC。同一个 KDPC 同一时刻只排着一个：
+  // 已经排着（"已入队"标志非零）就不再排，返回 false。|in_call| 是调用
+  // KeSetTimer(Ex) 的线程当场到期的情形：DPC 在这个线程里、调用返回前跑完。
+  // |arg1|、|arg2| 是到期那一刻系统时间的低 32 位、高 32 位。
+  bool QueueTimerDpc(uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2,
+                     bool in_call);
+  // 推迟的定时器 DPC 在这条线程上跑（真机上是时钟中断排给 CPU 0 的 DPC 链，
+  // 在那个 CPU 当前的线程上下文里执行）。第一次有定时器带 DPC 时才建。
+  bool EnsureDpcThread();
+  // 排着但还没跑的 DPC 全丢掉，等正在跑的那个跑完（标题要拆了）。调用的
+  // 线程不能持有全局临界区：DPC 例程自己可能正等着它。
+  void FlushDeferredDpcs();
+
   void EmulateCPInterruptDPC(uint32_t interrupt_callback,
                              uint32_t interrupt_callback_data, uint32_t source,
                              uint32_t cpu);
@@ -358,6 +378,12 @@ class KernelState {
   X_RESULT ApplyTitleUpdate(const object_ref<UserModule> title_module,
                             const object_ref<UserModule> patch_module);
 
+  void DpcThreadMain();
+  void RunDeferredDpc(uint32_t dpc_ptr, uint32_t epoch);
+  // guest CPU |cpu| 上有线程正处在 DISPATCH_LEVEL 或更高：排给它的 DPC 要等
+  // 那个线程降下来（真机如此）。
+  bool CpuAtDispatchOrAbove(uint8_t cpu);
+
   Emulator* emulator_;
   Memory* memory_;
   cpu::Processor* processor_;
@@ -377,6 +403,7 @@ class KernelState {
   std::unordered_map<uint32_t, XThread*> threads_by_id_;
   std::vector<object_ref<XNotifyListener>> notify_listeners_;
   std::unique_ptr<Scheduler> scheduler_;
+  std::shared_ptr<TimerQueue> timer_queue_;
   bool has_notified_startup_ = false;
   bool has_notified_live_startup_ = false;
   bool has_notified_xmp_startup_ = false;
@@ -394,6 +421,18 @@ class KernelState {
   util::NativeList dpc_list_;
   std::condition_variable_any dispatch_cond_;
   std::list<std::function<void()>> dispatch_queue_;
+
+  // 推迟的定时器 DPC 的队列和它的派发线程。
+  std::mutex dpc_mutex_;                      // 守护下面几项
+  std::condition_variable dpc_cv_;            // guarded by dpc_mutex_
+  std::condition_variable dpc_idle_cv_;       // guarded by dpc_mutex_
+  std::deque<uint32_t> dpc_queue_;            // guarded by dpc_mutex_：guest 的 KDPC
+  uint32_t dpc_epoch_ = 0;                    // guarded by dpc_mutex_：清队列时加一
+  bool dpc_busy_ = false;                     // guarded by dpc_mutex_：正在跑一个
+  bool dpc_stop_ = false;                     // guarded by dpc_mutex_：内核要拆了
+  std::mutex dpc_create_mutex_;               // 建派发线程用的
+  object_ref<XHostThread> dpc_thread_;        // 建好之后不再改
+  std::atomic<bool> dpc_thread_ready_{false}; // dpc_thread_ 发布了
 
   uint32_t ke_timestamp_bundle_ptr_ = 0;
   std::unique_ptr<xe::threading::HighResolutionTimer> timestamp_timer_;

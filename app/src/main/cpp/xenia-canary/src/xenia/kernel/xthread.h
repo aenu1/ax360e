@@ -11,6 +11,7 @@
 #define XENIA_KERNEL_XTHREAD_H_
 
 #include <atomic>
+#include <functional>
 #include <string>
 
 #include "xenia/base/mutex.h"
@@ -448,6 +449,19 @@ class XThread : public XObject, public cpu::Thread {
   void EnqueueApc(uint32_t normal_routine, uint32_t normal_context,
                   uint32_t arg1, uint32_t arg2, uint32_t apc_mode = 1,
                   bool internal_apc = true);
+  // 同上，但排不进去（线程已经退了之类）时返回 false 而不断言。
+  // |completion| 非空时，这个 APC 的例程跑完之后（或者随线程的撤销一起
+  // 丢掉时）调用它一次，调用者由此知道可以再排下一个。定时器用。
+  // |out_apc_ptr| 非空时收到排进去的那个 XAPC 的地址（之后可以用
+  // RemoveQueuedApc 撤它）。
+  bool TryEnqueueApc(uint32_t normal_routine, uint32_t normal_context,
+                     uint32_t arg1, uint32_t arg2, uint32_t apc_mode,
+                     bool internal_apc,
+                     std::function<void()> completion = nullptr,
+                     uint32_t* out_apc_ptr = nullptr);
+  // 把还排在这条线程的 APC 链上、没跑的那个 XAPC 摘掉：释放它、调它的收尾
+  // 回调。它已经不在链上（正在跑或者跑完了）时什么也不做，返回 false。
+  bool RemoveQueuedApc(uint32_t apc_ptr);
 
   int32_t priority() const { return priority_; }
   int32_t base_priority() const { return base_priority_; }
