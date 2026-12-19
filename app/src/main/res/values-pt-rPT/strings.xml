@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">Profundidade do buffer AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Profundidade do buffer de áudio do Android, em rajadas do dispositivo. Valores mais elevados absorvem as lentidões do emulador sem cortar o áudio, ao custo da latência.</string>
+    <string name="es_apu_apu_aaudio_log_stats">Registo de estatísticas AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">Regista uma vez por segundo as estatísticas dos callbacks de áudio do Android (lacunas, profundidade da fila, underruns).</string>
+    <string name="es_debug">Depuração</string>
+    <string name="es_debug_cheat_dialog_test">Teste da janela de cheats</string>
+    <string name="es_hint_debug_cheat_dialog_test">Abre a janela de cheats após uma pesquisa de exemplo N segundos após o arranque.</string>
+    <string name="es_debug_cheat_dialog_test_tab">Separador de teste da janela de cheats</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">Separador para cheat_dialog_test: 0 pesquisa, 1 cheats.</string>
+    <string name="es_debug_cheat_test">Autoteste do motor de cheats</string>
+    <string name="es_hint_debug_cheat_test">Executa o autoteste do motor de cheats estes segundos após o arranque de um título (0 = desativado).</string>
+    <string name="es_debug_dump_guest_after">Atraso do dump do guest</string>
+    <string name="es_hint_debug_dump_guest_after">Segundos de execução antes de o dump disparar.</string>
+    <string name="es_debug_dump_guest_len">Comprimento do dump do guest</string>
+    <string name="es_hint_debug_dump_guest_len">Comprimento do dump do guest.</string>
+    <string name="es_debug_dump_guest_len2">Comprimento do dump do guest 2</string>
+    <string name="es_hint_debug_dump_guest_len2">Comprimento do segundo dump do guest.</string>
+    <string name="es_debug_dump_guest_va">Endereço de dump do guest</string>
+    <string name="es_hint_debug_dump_guest_va">Endereço virtual do guest cujo dump hexadecimal vai para o registo (0 = desativado).</string>
+    <string name="es_debug_dump_guest_va2">Endereço de dump do guest 2</string>
+    <string name="es_hint_debug_dump_guest_va2">Segundo endereço virtual do guest dumpado no mesmo snapshot (0 = desativado).</string>
+    <string name="es_debug_ss_boot_restore">Restaurar savestate ao iniciar</string>
+    <string name="es_hint_debug_ss_boot_restore">Ficheiro de savestate a restaurar pouco depois do arranque.</string>
+    <string name="es_debug_ss_boot_restore_delay">Espera de restauro ao iniciar</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">Segundos máximos após o ARRANQUE para continuar a tentar o restauro (espera o título real: primeiro arranca o xex do launcher, o restauro é recusado até o ID do título corresponder ao savestate).</string>
+    <string name="es_debug_ss_test">Autoteste de savestate</string>
+    <string name="es_hint_debug_ss_test">Guarda automaticamente em savestate/test.sav após N segundos, restaura 15 s depois.</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc arredondar para zero</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">Arredonda os produtos mulsc para zero em vez do par mais próximo. Isto corrige geometria incorreta em vários títulos do motor Volition e possivelmente outros. Este comportamento de arredondamento não foi confirmado em hardware real, por isso está desativado por predefinição.</string>
+    <string name="es_gpu_occlusion_query_full_counters">Contadores completos de consulta de oclusão</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">Controla a emulação no shader dos contadores ZFail, StencilFail e Total ZPD para complementar os testes ZPass nativos e baseados em contadores.\nA maioria dos títulos usa apenas o contador ZPass, por isso está desativado por predefinição, já que costuma ser lento e cheio de sincronização de readback.\nRTV/FBO aproxima Total e ZFail, enquanto ROV/FSI usa testes de profundidade/stencil no shader para contar tudo como o Xenos.</string>
+    <string name="es_gpu_occlusion_query_viz">Consulta de visibilidade VIZ</string>
+    <string name="es_hint_gpu_occlusion_query_viz">Ativa os testes de visibilidade VIZ_QUERY (VIZ) para draws com um token VIZ. VIZ é a versão 360 das consultas de renderização condicional / predicção.\nOs títulos usam-no principalmente para combater o overdraw, mas também pode ser usado para efeitos de pós-processamento como lens flares. Quando ativado, consultas de oclusão grosseiras alimentam predicados que, quando disponíveis, podem ignorar draws não visíveis.\nComo VIZ é principalmente um mecanismo de GPU, evita-se a maior parte da sincronização de readback. Ainda assim, VIZ e as consultas de oclusão normais podem ambos causar uma penalidade perceptível com ROV e FSI, especialmente combinados.</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">Desativar RoundingModeRTE do SPIR-V</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">Desativa a capacidade RoundingModeRTE nos shaders SPIR-V. Ative isto para permitir a depuração de shaders no RenderDoc, que não suporta esta capacidade.</string>
+    <string name="es_gpu_window_offset_in_edram">Aplicar o offset da janela no EDRAM</string>
+    <string name="es_hint_gpu_window_offset_in_edram">Renderiza cada tile de uma frame de predicated tiling na mesma posição do prepass de profundidade aplicando o offset da janela no EDRAM em vez do viewport.\nCorrige artefactos de profundidade no tile inferior do ecrã. Desative se os tiles começarem a deslocar-se ou a formar bandas.\nFunciona com todos os caminhos de render target. ROV e FSI aplicam-no a cada tile, pois os seus pixel shaders endereçam o EDRAM diretamente e podem deslocar lateralmente ou para além do fim do EDRAM; RTV e FBO mantêm os offsets laterais, e os tiles que ultrapassariam o alvo, no viewport.</string>
+    <string name="es_gpu_xenos_sample_positions">Posições de amostragem Xenos</string>
+    <string name="es_hint_gpu_xenos_sample_positions">Rasteriza os render targets MSAA 2x e 4x nas posições de amostragem Xenos, como o hardware real, se a GPU e o driver suportarem.\nAplica-se apenas a RTV/FBO — os render targets ROV/FSI usam sempre posições Xenos, pois mapeiam a cobertura com segurança e calculam a profundidade no shader.</string>
+    <string name="es_gpu_debug">Depuração</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">Profundidade aliasada só de leitura</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">Imita o comportamento de interlock tratando alias de cor e profundidade disjuntos para os render targets do host, mantendo a profundidade só de leitura vinculada quando a cor escreve apenas os bits de stencil não usados. Pode aumentar ligeiramente a sobrecarga por manter ambos os alvos do host ativos e vinculados.</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">Tratar MSAA 2x como 4x</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">Usa MSAA 4x com 2 amostras em vez do MSAA 2x nativo quando disponível. Para testes de escalabilidade em APIs de GPU do host onde 2x não é obrigatório. O MSAA terá qualidade semelhante ou pior e usará mais memória.</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">Teste de Não Igualdade de Transferência de Profundidade</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">Ao transferir dados entre render targets de profundidade, use o teste "não igual" para evitar reescrever profundidade via saída de profundidade do shader se for a mesma que está atualmente no buffer de profundidade em caso de viagens de ida e volta dos dados.</string>
+    <string name="es_gpu_debug_dump_shaders">Caminho para Despejo de Shaders</string>
+    <string name="es_hint_gpu_debug_dump_shaders">Para depuração de shaders, caminho para despejar shaders GPU conforme são compilados.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">Executar VS na CPU para Desenhos Não Recortados</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">Executar o vertex shader para desenhos com clipping desativado, principalmente desenhos screen-space (como clears), na CPU quando possível para estimar a extensão da EDRAM envolvida no desenho.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Executar VS na CPU para Backend PSI</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Se execute_unclipped_draw_vs_on_cpu estiver ativado, execute o vertex shader para desenhos não clipados na CPU mesmo ao usar a implementação pixel shader interlock (vista ordenada por rasterizador) do render backend no anfitrião.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Executar VS na CPU com Tesoura</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Não restrinja o uso de execute_unclipped_draw_vs_on_cpu apenas a desenhos não scissored (com os lados direito e inferior do retângulo scissor em 8192 ou além) embora se o retângulo scissor estiver presente, geralmente é suficiente para estimar a altura do render target.</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">Forçar Conversão de Loops de Linha</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">Apenas para teste de suporte a downlevel de API gráfica do anfitrião, forçar conversão de CPU de line loops para line strips mesmo que o anfitrião suporte primitivos line loop nativamente.</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">Forçar Conversão de Listas de Quad</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">Apenas para teste de suporte a downlevel de API gráfica do anfitrião, forçar conversão de CPU de quad lists para quad strips mesmo que o anfitrião suporte primitivos quad list nativamente ou via emulação de geometry shader.</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">Forçar Conversão de Leques de Triângulo</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">Apenas para teste de suporte a downlevel de API gráfica do anfitrião, forçar conversão de CPU de triangle fans para triangle lists mesmo que o anfitrião suporte primitivos triangle fan nativamente.</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">Gama Alvo de Renderização Como Unorm16</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">Quando o anfitrião não consegue gravar pixels de 8 bits por componente com codificação de gama linear por partes diretamente com blending correto, use o formato normalizado sem sinal de 16 bits, se suportado, para blending conceitualmente correto do formato de alvo de renderização 8_8_8_8_GAMMA no espaço de cor linear. Aumenta muito a precisão para este formato, mas pode resultar em custos de cópia do alvo de renderização se o jogo alternar entre visualizações 8_8_8_8_GAMMA e 8_8_8_8 para o mesmo alvo de renderização EDRAM.</string>
+    <string name="es_gpu_debug_half_pixel_offset">Deslocamento de Meio Pixel</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">Ativar suporte de vertex half-pixel offset (D3D9 PA_SU_VTX_CNTL PIX_CENTER). Geralmente jogos estão cientes do half-pixel offset, e ter isto ativado é o comportamento correto (desativar isto pode quebrar significativamente o pós-processamento em alguns jogos).</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">Ignorar Suporte a Índice de Vértice de 32 bits</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">Apenas para teste de suporte a downlevel de API gráfica do anfitrião (útil apenas para teste de GPU de anfitrião nível Qualcomm Adreno 4xx), forçar indireção ou pré-mascaramento e pré-troca de índices de vértice de 32 bits como se o anfitrião suportasse apenas índices de 24 bits.</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">Fixar EDRAM MRT no Mínimo</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">Com render targets do anfitrião, se múltiplos render targets estiverem vinculados, estime o intervalo EDRAM modificado em qualquer um deles para não ser maior que a distância entre quaisquer dois render targets na EDRAM, em vez de permitir que o último reivindique o resto da EDRAM.</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">Não Descartar Stencil Em Pipelines de Transferência</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">Salte o descarte de bits de stencil em pipelines de transferência de alvos de renderização. Pode melhorar o desempenho em algumas GPUs.</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">Mapa de Cubo Não Contínuo</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Desativar filtragem entre faces de cube map perto das bordas onde possível (Vulkan com VK_EXT_non_seamless_cube_map) para reproduzir o comportamento Direct3D 9.</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">Índices Mínimos do Cache de Primitivas</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">Menor número de índices de convidado para armazenar na cache para tentar reutilizar posteriormente no mesmo frame se o processamento (como conversão de tipo primitivo ou substituição de índice de reset) for realizado. Definir isto para um valor muito alto pode resultar em processamento excessivo de CPU, enquanto um valor muito baixo pode resultar em bloqueio e consultas excessivas. Valores negativos desativam caching.</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">Intervalo Completo RT SNORM16</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">Quando o anfitrião só pode suportar render targets 16_16 e 16_16_16_16 como -1...1, remapeie -32...32 para -1...1 para usar a faixa completa possível de valores, às custas da correção de blending multiplicativo.</string>
+    <string name="es_gpu_debug_store_shaders">Armazenar Shaders</string>
+    <string name="es_hint_gpu_debug_store_shaders">Armazenar shaders persistentemente e carregá-los ao carregar jogos para evitar picos de runtime e congelamentos ao jogar o jogo não pela primeira vez.</string>
+    <string name="es_gpu_debug_target_trace_file">Ficheiro de Rastreamento do Alvo</string>
+    <string name="es_hint_gpu_debug_target_trace_file">Especifica o ficheiro de trace a carregar.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">Limite Rígido do Cache de Textura</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">Uso máximo de memória de textura do anfitrião (em megabytes) acima do qual as texturas serão destruídas o mais rápido possível.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">Limite RTT do Cache de Textura</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">Parte do orçamento de memória de textura do anfitrião (em megabytes) que será dimensionada pela escala de resolução de desenho atual.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">Limite Flexível do Cache de Textura</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">Uso máximo de memória de textura do anfitrião (em megabytes) acima do qual texturas antigas serão destruídas.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">Tempo de Vida Flexível do Cache de Textura</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">Segundos que uma textura deve estar sem uso para ser considerada velha o suficiente para ser excluída se o uso de memória de textura exceder texture_cache_memory_limit_soft.</string>
+    <string name="es_gpu_debug_tiled_shared_memory">Memória Partilhada Em Blocos</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">Ative recursos tiled/sparse para suporte eficiente a grandes espaços de endereço. Desative para compatibilidade com depuradores gráficos.</string>
+    <string name="es_gpu_debug_trace_dump_path">Caminho de Despejo do Rastreamento</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">Caminho de saída para ficheiros despejados.</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">Prefixo do Rastreamento da GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">Caminho de prefixo para ficheiros de traço GPU.</string>
+    <string name="es_gpu_debug_trace_gpu_stream">Rastrear Fluxo da GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">Traçar todos os pacotes GPU.</string>
+    <string name="es_kernel_allow_mic_initialization">Permitir inicialização do microfone</string>
+    <string name="es_hint_kernel_allow_mic_initialization">Ativar a inicialização do microfone.\nDefina como true apenas ao testar funções relacionadas com o microfone.</string>
+    <string name="es_kernel_guest_scheduler">Escalonador do guest</string>
+    <string name="es_hint_kernel_guest_scheduler">Executa as threads do guest como o kernel da Xbox 360: uma thread por CPU do guest, prioridade mais alta primeiro, prioridades iguais alternam a cada 20 ms. Desativado = cada thread do guest corre na sua própria thread do host ao mesmo tempo.</string>
+    <string name="es_kernel_sched_async_preempt">Preempção assíncrona do escalonador</string>
+    <string name="es_hint_kernel_sched_async_preempt">Permite que o escalonador do guest suspenda uma thread presa num ciclo sem pontos seguros quando tem de ceder a sua CPU.</string>
+    <string name="es_kernel_sched_dump_interval_ms">Intervalo de dump do escalonador (ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">Com o escalonador do guest: a cada N milissegundos escreve onde cada thread do guest está (estado do escalonador, objeto do kernel que espera, pilha de chamadas do guest, instrução do guest em execução) no registo. 0 = desativado.</string>
+    <string name="es_kernel_sched_sample_handle">Handle de amostragem do escalonador</string>
+    <string name="es_hint_kernel_sched_sample_handle">Com sched_dump_interval_ms: amostra apenas a thread do guest com este handle (a sua pilha de chamadas do guest), em vez de dumpar todas as threads.</string>
+    <string name="es_kernel_sched_starve_ms">Boost de inanição do escalonador (ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">Com o escalonador do guest: uma thread que permanece pronta estes milissegundos sem obter a sua CPU porque uma thread de prioridade superior continua a correr lá é elevada ao topo do intervalo de prioridade dinâmica e desce um nível por slice de tempo até à sua própria prioridade. 0 = desativado.</string>
+    <string name="es_kernel_sched_trace">Trace do escalonador</string>
+    <string name="es_hint_kernel_sched_trace">Regista cada decisão do escalonador do guest.</string>
+    <string name="es_kernel_sched_trace_path">Ficheiro de trace do escalonador</string>
+    <string name="es_hint_kernel_sched_trace_path">Com sched_trace: escreve o trace de uma vez neste ficheiro (o registo do xenia reordena e descarta linhas sob carga) em vez do registo.</string>
+    <string name="es_kernel_sched_watch">Endereços de monitorização do escalonador</string>
+    <string name="es_hint_kernel_sched_watch">Com sched_dump_interval_ms: endereços do guest (hex, separados por vírgula) cujos primeiros 64 bytes são escritos a cada dump. Devem ser memória committed.</string>
+    <string name="es_kernel_sched_yield_to_lower">Ceder a prioridade inferior</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">Com o escalonador do guest: NtYieldExecution e um KeDelayExecutionThread com timeout zero cedem a CPU à melhor thread pronta mesmo que a sua prioridade seja inferior à do chamador, como na consola real. Desativado: só assume uma thread de prioridade igual ou superior.</string>
+    <string name="es_logging_disassemble_pm4">Desmontar Pacotes PM4</string>
+    <string name="es_hint_logging_disassemble_pm4">Apenas faz algo em builds de depuração, se definido irá desmontar e registar todos os pacotes PM4 enviados ao CP.</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">Registar Escritas de Registo da GPU</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">Apenas faz algo em builds de depuração, se definido registará cada escrita num registo gpu feita por um convidado.</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">Registar Início do Ringbuffer</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">Apenas faz algo em builds de depuração, se definido registará o pseudo-stacktrace da thread convidada que escreveu a nova posição de leitura.</string>
+    <string name="font_file_path_dialog_add_hint">Adicionar tipo de letra personalizado (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">Cheats</string>
+    <string name="cheat_title">Cheats</string>
+    <string name="cheat_tab_search">Pesquisa</string>
+    <string name="cheat_tab_cheats">Cheats</string>
+    <string name="cheat_close">Fechar</string>
+    <string name="cheat_col_header">Endereço      Antes   →  Agora</string>
+    <string name="cheat_no_game">Nenhum jogo em execução</string>
+    <string-array name="cheat_types">
+        <item>Byte (u8)</item>
+        <item>2 bytes (u16)</item>
+        <item>4 bytes (u32)</item>
+        <item>8 bytes (u64)</item>
+        <item>Float (f32)</item>
+        <item>Double (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>Igual</item>
+        <item>Diferente</item>
+        <item>Maior que</item>
+        <item>Maior ou igual</item>
+        <item>Menor que</item>
+        <item>Menor ou igual</item>
+        <item>Entre</item>
+        <item>Mudou</item>
+        <item>Não mudou</item>
+        <item>Aumentou</item>
+        <item>Diminuiu</item>
+        <item>Valor inicial desconhecido</item>
+    </string-array>
+    <string name="cheat_aligned">Alinhado</string>
+    <string name="cheat_value">Valor</string>
+    <string name="cheat_value_and">e</string>
+    <string name="cheat_hex_values">Valores hex</string>
+    <string name="cheat_range_from">De (hex)</string>
+    <string name="cheat_range_to">Até (hex)</string>
+    <string name="cheat_new_search">Nova pesquisa</string>
+    <string name="cheat_next_search">Pesquisa seguinte</string>
+    <string name="cheat_reset">Repor</string>
+    <string name="cheat_prev">Ant.</string>
+    <string name="cheat_page_next">Seg.</string>
+    <string name="cheat_searching">A procurar...</string>
+    <string name="cheat_invalid_value">Não é um número válido para este tipo</string>
+    <string name="cheat_invalid_range">O fim do intervalo deve ser maior que o início</string>
+    <string name="cheat_invalid_address">Não é um endereço hex válido</string>
+    <string name="cheat_no_search">Ainda sem pesquisa - prima primeiro Nova pesquisa</string>
+    <string name="cheat_need_history">Demasiados resultados da última vez para lembrar os seus valores. Reduza primeiro com uma comparação de valor (Igual, Maior que, ...).</string>
+    <string name="cheat_invalid_search">Pesquisa inválida</string>
+    <string name="cheat_hint">Introduza o valor que vê no jogo e prima Nova pesquisa. Mude-o no jogo, volte e prima Pesquisa seguinte. Repita até restarem poucos endereços.</string>
+    <string name="cheat_results">%1$s resultado(s) em %2$d ms</string>
+    <string name="cheat_no_results">Não restam resultados. Prima Repor e inicie uma nova pesquisa.</string>
+    <string name="cheat_too_many">%1$s resultado(s) - demasiados para listar. Continue a pesquisar para os reduzir.</string>
+    <string name="cheat_too_many_no_history">Demasiados resultados para listar ou lembrar os seus valores. Continue a pesquisar com uma comparação de valor (Igual, Menor que, ...).</string>
+    <string name="cheat_unknown_hint">Todos os endereços no intervalo são candidatos. Mude o valor no jogo e prima Pesquisa seguinte com Mudou / Aumentou / Diminuiu / Não mudou.</string>
+    <string name="cheat_unknown_no_history">Demasiados endereços candidatos para acompanhar. Reduza primeiro com uma comparação de valor (Igual, Maior que, ...) ou um intervalo mais pequeno.</string>
+    <string name="cheat_page">Página %1$d de %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">Adicionar aos cheats (congelado)</string>
+    <string name="cheat_result_write">Escrever um valor aqui</string>
+    <string name="cheat_written">Escrito</string>
+    <string name="cheat_write_failed">Falha ao escrever - o endereço não permite escrita</string>
+    <string name="cheat_added">%1$s adicionado</string>
+    <string name="cheat_add">Adicionar cheat</string>
+    <string name="cheat_edit">Editar cheat</string>
+    <string name="cheat_name">Nome</string>
+    <string name="cheat_address">Endereço (hex)</string>
+    <string name="cheat_enabled">Ativado</string>
+    <string name="cheat_freeze">Congelar</string>
+    <string name="cheat_freeze_hint">Congelar: escreve o valor 20 vezes por segundo. Sem congelar: escreve uma vez ao ativar ou quando o valor muda.</string>
+    <string name="cheat_summary">%1$d cheat(s) para este jogo</string>
+    <string name="cheat_none">Ainda não há cheats guardados para este jogo</string>
+    <string name="cheat_remove_all">Remover todos</string>
+    <string name="cheat_remove_all_confirm">Eliminar todos os cheats deste jogo?</string>
+    <string name="cheat_delete_confirm">Eliminar o cheat “%s”?</string>
+    <string name="cheat_now">agora: %1$s</string>
+    <string name="cheat_row_hint">Toque para editar, mantenha premido para eliminar</string>
+    <string name="game_not_found_title">Jogo não encontrado</string>
+    <string name="game_not_found_message">Não foi possível encontrar os ficheiros do jogo. A pasta do jogo pode ter sido renomeada ou movida.\n\nEscolha novamente a pasta do jogo e depois puxe para baixo para atualizar a lista de jogos.</string>
+    <string name="game_dir_repick">Escolher pasta do jogo</string>
+
     <string name="phone_vibration">Vibração do telemóvel</string>
 
     <string name="save_state">Guardar estado</string>

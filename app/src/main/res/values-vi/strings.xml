@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">Độ sâu bộ đệm AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Độ sâu bộ đệm âm thanh Android, theo burst của thiết bị. Giá trị cao hơn giúp vượt qua lúc trình giả lập chậm mà không đứt tiếng, đánh đổi bằng độ trễ.</string>
+    <string name="es_apu_apu_aaudio_log_stats">Nhật ký thống kê AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">Ghi thống kê callback âm thanh Android (khoảng trống, độ sâu hàng đợi, underrun) mỗi giây một lần.</string>
+    <string name="es_debug">Gỡ lỗi</string>
+    <string name="es_debug_cheat_dialog_test">Kiểm tra hộp thoại cheat</string>
+    <string name="es_hint_debug_cheat_dialog_test">Mở cửa sổ cheat sau một tìm kiếm mẫu N giây sau khi khởi chạy.</string>
+    <string name="es_debug_cheat_dialog_test_tab">Tab kiểm tra hộp thoại cheat</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">Tab cho cheat_dialog_test: 0 tìm kiếm, 1 cheat.</string>
+    <string name="es_debug_cheat_test">Tự kiểm tra engine cheat</string>
+    <string name="es_hint_debug_cheat_test">Chạy tự kiểm tra engine cheat sau số giây này kể từ khi tựa game khởi chạy (0 = tắt).</string>
+    <string name="es_debug_dump_guest_after">Độ trễ dump guest</string>
+    <string name="es_hint_debug_dump_guest_after">Số giây chạy trước khi dump kích hoạt.</string>
+    <string name="es_debug_dump_guest_len">Độ dài dump guest</string>
+    <string name="es_hint_debug_dump_guest_len">Độ dài của dump guest.</string>
+    <string name="es_debug_dump_guest_len2">Độ dài dump guest 2</string>
+    <string name="es_hint_debug_dump_guest_len2">Độ dài của dump guest thứ hai.</string>
+    <string name="es_debug_dump_guest_va">Địa chỉ dump guest</string>
+    <string name="es_hint_debug_dump_guest_va">Địa chỉ ảo guest được dump hex vào nhật ký (0 = tắt).</string>
+    <string name="es_debug_dump_guest_va2">Địa chỉ dump guest 2</string>
+    <string name="es_hint_debug_dump_guest_va2">Địa chỉ ảo guest thứ hai được dump trong cùng snapshot (0 = tắt).</string>
+    <string name="es_debug_ss_boot_restore">Khôi phục savestate khi khởi động</string>
+    <string name="es_hint_debug_ss_boot_restore">Tệp savestate sẽ khôi phục ngay sau khi khởi chạy.</string>
+    <string name="es_debug_ss_boot_restore_delay">Thời gian chờ khôi phục khi khởi động</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">Số giây tối đa sau khi KHỞI CHẠY để tiếp tục thử lại khôi phục (chờ tựa game thật — launcher xex chạy trước, khôi phục bị từ chối cho đến khi ID tựa game khớp savestate).</string>
+    <string name="es_debug_ss_test">Tự kiểm tra savestate</string>
+    <string name="es_hint_debug_ss_test">Tự lưu vào savestate/test.sav sau N giây, khôi phục 15 giây sau.</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc làm tròn về không</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">Làm tròn tích mulsc về không thay vì số chẵn gần nhất. Sửa hình học sai trong vài tựa game engine Volition và có thể tựa khác. Hành vi làm tròn này chưa xác nhận trên phần cứng thật nên mặc định tắt.</string>
+    <string name="es_gpu_occlusion_query_full_counters">Bộ đếm đầy đủ truy vấn occlusion</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">Điều khiển mô phỏng trong shader các bộ đếm ZFail, StencilFail và Total ZPD để bổ sung cho kiểm tra ZPass native và dựa trên bộ đếm.\nHầu hết tựa game chỉ dùng bộ đếm ZPass nên mặc định tắt vì thường chậm và đầy đồng bộ readback.\nRTV/FBO xấp xỉ Total và ZFail, còn ROV/FSI dùng kiểm tra depth/stencil trong shader để đếm mọi thứ như Xenos.</string>
+    <string name="es_gpu_occlusion_query_viz">Truy vấn hiển thị VIZ</string>
+    <string name="es_hint_gpu_occlusion_query_viz">Bật kiểm tra hiển thị VIZ_QUERY (VIZ) cho draw có token VIZ. VIZ là phiên bản 360 của truy vấn kết xuất có điều kiện / predication.\nTựa game chủ yếu dùng để chống overdraw, nhưng cũng dùng cho hiệu ứng hậu xử lý như lens flare. Khi bật, truy vấn occlusion thô cung cấp predicat, khi sẵn sàng có thể bỏ qua draw không hiển thị.\nVì VIZ chủ yếu là cơ chế GPU nên tránh được phần lớn đồng bộ readback. Dù vậy VIZ và truy vấn occlusion thường đều có thể gây giảm đáng kể với ROV và FSI, nhất là khi kết hợp.</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">Tắt RoundingModeRTE SPIR-V</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">Tắt khả năng RoundingModeRTE trong shader SPIR-V. Bật mục này để cho phép gỡ lỗi shader trong RenderDoc, vốn không hỗ trợ khả năng này.</string>
+    <string name="es_gpu_window_offset_in_edram">Áp dụng offset cửa sổ trong EDRAM</string>
+    <string name="es_hint_gpu_window_offset_in_edram">Kết xuất mỗi tile của khung predicated tiling ở cùng vị trí với prepass depth bằng cách áp dụng offset cửa sổ trong EDRAM thay vì viewport.\nSửa artefact depth ở tile dưới màn hình. Tắt nếu tile bắt đầu lệch hoặc tạo dải.\nHoạt động với mọi đường dẫn render target. ROV và FSI áp dụng cho mỗi tile vì pixel shader của chúng địa chỉ EDRAM trực tiếp và có thể offset ngang hoặc quá cuối EDRAM; RTV và FBO giữ offset ngang, còn tile vượt mục tiêu thì trong viewport.</string>
+    <string name="es_gpu_xenos_sample_positions">Vị trí lấy mẫu Xenos</string>
+    <string name="es_hint_gpu_xenos_sample_positions">Rasterize render target MSAA 2x và 4x ở vị trí lấy mẫu Xenos, như phần cứng thật, nếu GPU và driver hỗ trợ.\nChỉ áp dụng cho RTV/FBO — render target ROV/FSI luôn dùng vị trí Xenos vì ánh xạ coverage an toàn và tính depth trong shader.</string>
+    <string name="es_gpu_debug">Gỡ lỗi</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">Depth alias chỉ đọc</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">Mô phỏng hành vi interlock bằng cách xử lý alias màu và depth rời nhau cho render target host, giữ depth chỉ đọc được ràng buộc khi màu chỉ ghi các bit stencil không dùng. Có thể tăng nhẹ overhead do giữ cả hai mục tiêu host sống và ràng buộc.</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">Coi MSAA 2x như 4x</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">Dùng MSAA 4x với 2 mẫu thay vì MSAA 2x native khi có sẵn. Để kiểm tra khả năng mở rộng trên API GPU host nơi 2x không bắt buộc. MSAA chất lượng tương đương hoặc tệ hơn và dùng nhiều bộ nhớ hơn.</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">Kiểm tra chuyển giao độ sâu không bằng</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">Khi truyền dữ liệu giữa các render targets độ sâu, sử dụng kiểm tra "không bằng" để tránh viết lại độ sâu qua đầu ra độ sâu shader nếu nó giống như cái hiện có trong buffer độ sâu trong trường hợp chuyến đi vòng của dữ liệu.</string>
+    <string name="es_gpu_debug_dump_shaders">Đường dẫn đổ bóng</string>
+    <string name="es_hint_gpu_debug_dump_shaders">Để gỡ lỗi shader, đường dẫn để dump GPU shaders khi chúng được biên dịch.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">Thực thi VS trên CPU cho các lần vẽ chưa cắt</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">Thực thi vertex shader cho các bản vẽ với clipping bị vô hiệu hóa, chủ yếu là các bản vẽ screen-space (như clears), trên CPU khi có thể để ước tính mức độ EDRAM liên quan trong bản vẽ.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Thực thi VS trên CPU cho backend PSI</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Nếu execute_unclipped_draw_vs_on_cpu được bật, thực thi vertex shader cho các bản vẽ không clipped trên CPU ngay cả khi sử dụng triển khai pixel shader interlock (chế độ xem rasterizer-ordered) của render backend trên host.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Thực thi VS trên CPU với kéo cắt</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Không hạn chế việc sử dụng execute_unclipped_draw_vs_on_cpu chỉ cho các bản vẽ không scissored (với các bên phải và dưới của hình chữ nhật scissor ở 8192 hoặc xa hơn) mặc dù nếu hình chữ nhật scissor hiện diện, nó thường đủ để ước tính chiều cao của render target.</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">Buộc chuyển đổi vòng lặp đường thành dải</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">Chỉ để kiểm tra hỗ trợ downlevel API đồ họa host, buộc chuyển đổi CPU của line loops sang line strips ngay cả khi host hỗ trợ các primitive line loop native.</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">Buộc chuyển đổi danh sách tứ giác thành tam giác</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">Chỉ để kiểm tra hỗ trợ downlevel API đồ họa host, buộc chuyển đổi CPU của quad lists sang quad strips ngay cả khi host hỗ trợ các primitive quad list native hoặc qua mô phỏng geometry shader.</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">Buộc chuyển đổi quạt tam giác thành danh sách</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">Chỉ để kiểm tra hỗ trợ downlevel API đồ họa host, buộc chuyển đổi CPU của triangle fans sang triangle lists ngay cả khi host hỗ trợ các primitive triangle fan native.</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">Gamma Render Target dạng Unorm16</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">Khi host không thể ghi pixel 8 bit mỗi thành phần với mã hóa gamma tuyến tính từng phần trực tiếp với hòa trộn chính xác, hãy dùng định dạng chuẩn hóa không dấu 16 bit nếu được hỗ trợ, để hòa trộn định dạng render target 8_8_8_8_GAMMA đúng về mặt khái niệm trong không gian màu tuyến tính. Tăng đáng kể độ chính xác cho định dạng này, nhưng có thể gây chi phí sao chép render target nếu game chuyển đổi giữa các chế độ xem 8_8_8_8_GAMMA và 8_8_8_8 cho cùng một render target EDRAM.</string>
+    <string name="es_gpu_debug_half_pixel_offset">Độ lệch nửa pixel</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">Bật hỗ trợ vertex half-pixel offset (D3D9 PA_SU_VTX_CNTL PIX_CENTER). Nói chung các trò chơi nhận thức được half-pixel offset, và bật điều này là hành vi đúng (tắt điều này có thể phá vỡ đáng kể post-processing trong một số trò chơi).</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">Bỏ qua hỗ trợ chỉ mục đỉnh 32-bit</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">Chỉ để kiểm tra hỗ trợ downlevel API đồ họa host (chỉ hữu ích cho kiểm tra GPU host cấp Qualcomm Adreno 4xx), buộc indirection hoặc pre-masking và pre-swapping các chỉ mục vertex 32-bit như thể host chỉ hỗ trợ chỉ mục 24-bit.</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">Kẹp MRT EDRAM về tối thiểu</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">Với các render targets host, nếu nhiều render targets được ràng buộc, ước tính phạm vi EDRAM được sửa đổi trong bất kỳ cái nào trong số chúng không lớn hơn khoảng cách giữa bất kỳ hai render targets nào trong EDRAM, thay vì cho phép cái cuối cùng tuyên bố phần còn lại của EDRAM.</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">Không loại bỏ Stencil trong Pipeline chuyển</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">Bỏ qua việc loại bỏ bit stencil trong các pipeline chuyển render target. Có thể cải thiện hiệu suất trên một số GPU.</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">Bản đồ khối không liền mạch</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Vô hiệu hóa lọc giữa các mặt của cube map gần các cạnh khi có thể (Vulkan với VK_EXT_non_seamless_cube_map) để tái tạo hành vi Direct3D 9.</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">Chỉ mục tối thiểu cache nguyên thủy</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">Số lượng chỉ mục guest nhỏ nhất để lưu trữ trong cache để cố gắng sử dụng lại sau đó trong cùng một khung hình nếu xử lý (như chuyển đổi loại primitive hoặc thay thế chỉ mục reset) được thực hiện. Đặt giá trị này rất cao có thể dẫn đến xử lý CPU quá mức, trong khi giá trị rất thấp có thể dẫn đến khóa và tra cứu quá mức. Giá trị âm vô hiệu hóa caching.</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">Phạm vi đầy đủ SNORM16 RT</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">Khi host chỉ có thể hỗ trợ các render targets 16_16 và 16_16_16_16 là -1...1, ánh xạ lại -32...32 thành -1...1 để sử dụng toàn bộ phạm vi giá trị có thể, với chi phí là tính chính xác của blending nhân.</string>
+    <string name="es_gpu_debug_store_shaders">Lưu trữ shader</string>
+    <string name="es_hint_gpu_debug_store_shaders">Lưu trữ shaders liên tục và tải chúng khi tải trò chơi để tránh spikes runtime và đóng băng khi chơi trò chơi không phải lần đầu tiên.</string>
+    <string name="es_gpu_debug_target_trace_file">Tệp theo dõi đích</string>
+    <string name="es_hint_gpu_debug_target_trace_file">Chỉ định tệp trace để tải.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">Giới hạn cứng cache kết cấu</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">Sử dụng bộ nhớ texture host tối đa (tính bằng megabyte) trên đó các textures sẽ bị hủy càng sớm càng tốt.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">Giới hạn RTT cache kết cấu</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">Một phần ngân sách bộ nhớ texture host (tính bằng megabyte) sẽ được tỷ lệ theo thang đo độ phân giải vẽ hiện tại.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">Giới hạn mềm cache kết cấu</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">Sử dụng bộ nhớ texture host tối đa (tính bằng megabyte) trên đó các textures cũ sẽ bị hủy.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">Thời gian sống mềm cache kết cấu</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">Giây mà một texture không được sử dụng để được coi là đủ cũ để bị xóa nếu sử dụng bộ nhớ texture vượt quá texture_cache_memory_limit_soft.</string>
+    <string name="es_gpu_debug_tiled_shared_memory">Bộ nhớ dùng chung dạng lát gạch</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">Bật tài nguyên dạng lát gạch/thưa thớt để hỗ trợ không gian địa chỉ lớn hiệu quả. Tắt để tương thích với trình gỡ lỗi đồ họa.</string>
+    <string name="es_gpu_debug_trace_dump_path">Đường dẫn kết xuất theo dõi</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">Đường dẫn đầu ra cho các tệp đã xuất.</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">Tiền tố theo dõi GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">Đường dẫn tiền tố cho các tệp trace GPU.</string>
+    <string name="es_gpu_debug_trace_gpu_stream">Theo dõi luồng GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">Trace tất cả các gói GPU.</string>
+    <string name="es_kernel_allow_mic_initialization">Cho phép khởi tạo mic</string>
+    <string name="es_hint_kernel_allow_mic_initialization">Bật khởi tạo mic.\nChỉ đặt true khi kiểm tra chức năng liên quan mic.</string>
+    <string name="es_kernel_guest_scheduler">Bộ lập lịch guest</string>
+    <string name="es_hint_kernel_guest_scheduler">Chạy luồng guest theo cách kernel Xbox 360: một luồng mỗi CPU guest, ưu tiên cao nhất trước, ưu tiên bằng nhau luân phiên mỗi 20ms. Tắt = mỗi luồng guest chạy trên luồng host riêng cùng lúc.</string>
+    <string name="es_kernel_sched_async_preempt">Preempt bất đồng bộ bộ lập lịch</string>
+    <string name="es_hint_kernel_sched_async_preempt">Cho bộ lập lịch guest tạm dừng luồng kẹt trong vòng lặp không có điểm an toàn khi phải nhường CPU.</string>
+    <string name="es_kernel_sched_dump_interval_ms">Khoảng dump bộ lập lịch (ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">Với bộ lập lịch guest: mỗi N mili giây ghi vị trí mỗi luồng guest (trạng thái bộ lập lịch, đối tượng kernel đang chờ, stack gọi guest, lệnh guest đang thực thi) vào nhật ký. 0 = tắt.</string>
+    <string name="es_kernel_sched_sample_handle">Handle lấy mẫu bộ lập lịch</string>
+    <string name="es_hint_kernel_sched_sample_handle">Với sched_dump_interval_ms: chỉ lấy mẫu luồng guest có handle này (stack gọi guest của nó), thay vì dump mọi luồng.</string>
+    <string name="es_kernel_sched_starve_ms">Boost đói bộ lập lịch (ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">Với bộ lập lịch guest: luồng sẵn sàng bấy nhiêu mili giây mà không nhận CPU vì luồng ưu tiên cao hơn cứ chạy ở đó được nâng lên đỉnh dải ưu tiên động và giảm một mức mỗi time slice về ưu tiên của nó. 0 = tắt.</string>
+    <string name="es_kernel_sched_trace">Trace bộ lập lịch</string>
+    <string name="es_hint_kernel_sched_trace">Ghi mọi quyết định của bộ lập lịch guest.</string>
+    <string name="es_kernel_sched_trace_path">Tệp trace bộ lập lịch</string>
+    <string name="es_hint_kernel_sched_trace_path">Với sched_trace: ghi trace một lần vào tệp này (nhật ký xenia sắp xếp lại và bỏ dòng khi tải nặng) thay vì nhật ký.</string>
+    <string name="es_kernel_sched_watch">Địa chỉ giám sát bộ lập lịch</string>
+    <string name="es_hint_kernel_sched_watch">Với sched_dump_interval_ms: địa chỉ guest (hex, ngăn bằng dấu phẩy) mà 64 byte đầu được ghi mỗi lần dump. Phải là bộ nhớ committed.</string>
+    <string name="es_kernel_sched_yield_to_lower">Nhường cho ưu tiên thấp hơn</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">Với bộ lập lịch guest: NtYieldExecution và KeDelayExecutionThread timeout 0 nhường CPU cho luồng sẵn sàng tốt nhất dù ưu tiên thấp hơn người gọi, như máy thật. Tắt: chỉ luồng ưu tiên bằng hoặc cao hơn mới tiếp quản.</string>
+    <string name="es_logging_disassemble_pm4">Phân rã các gói PM4</string>
+    <string name="es_hint_logging_disassemble_pm4">Chỉ làm gì đó trong các bản build debug, nếu được đặt sẽ tháo lắp và ghi nhật ký tất cả các gói PM4 được gửi đến CP.</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">Ghi log ghi thanh ghi GPU</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">Chỉ làm gì đó trong các bản build debug, nếu được đặt sẽ ghi nhật ký mọi ghi vào thanh ghi gpu do guest thực hiện.</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">Ghi log khởi động Ringbuffer</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">Chỉ làm gì đó trong các bản build debug, nếu được đặt sẽ ghi nhật ký pseudo-stacktrace của luồng guest đã ghi vị trí đọc mới.</string>
+    <string name="font_file_path_dialog_add_hint">Thêm phông chữ tùy chỉnh (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">Gian lận</string>
+    <string name="cheat_title">Gian lận</string>
+    <string name="cheat_tab_search">Tìm kiếm</string>
+    <string name="cheat_tab_cheats">Gian lận</string>
+    <string name="cheat_close">Đóng</string>
+    <string name="cheat_col_header">Địa chỉ      Trước   →  Hiện tại</string>
+    <string name="cheat_no_game">Không có trò chơi nào đang chạy</string>
+    <string-array name="cheat_types">
+        <item>Byte (u8)</item>
+        <item>2 byte (u16)</item>
+        <item>4 byte (u32)</item>
+        <item>8 byte (u64)</item>
+        <item>Số thực (f32)</item>
+        <item>Độ chính xác kép (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>Bằng</item>
+        <item>Không bằng</item>
+        <item>Lớn hơn</item>
+        <item>Lớn hơn hoặc bằng</item>
+        <item>Nhỏ hơn</item>
+        <item>Nhỏ hơn hoặc bằng</item>
+        <item>Trong khoảng</item>
+        <item>Đã thay đổi</item>
+        <item>Không đổi</item>
+        <item>Tăng</item>
+        <item>Giảm</item>
+        <item>Giá trị đầu chưa biết</item>
+    </string-array>
+    <string name="cheat_aligned">Căn chỉnh</string>
+    <string name="cheat_value">Giá trị</string>
+    <string name="cheat_value_and">và</string>
+    <string name="cheat_hex_values">Giá trị hex</string>
+    <string name="cheat_range_from">Từ (hex)</string>
+    <string name="cheat_range_to">Đến (hex)</string>
+    <string name="cheat_new_search">Tìm kiếm mới</string>
+    <string name="cheat_next_search">Tìm kiếm tiếp</string>
+    <string name="cheat_reset">Đặt lại</string>
+    <string name="cheat_prev">Trước</string>
+    <string name="cheat_page_next">Tiếp</string>
+    <string name="cheat_searching">Đang tìm...</string>
+    <string name="cheat_invalid_value">Không phải số hợp lệ cho kiểu này</string>
+    <string name="cheat_invalid_range">Cuối khoảng phải lớn hơn đầu khoảng</string>
+    <string name="cheat_invalid_address">Không phải địa chỉ hex hợp lệ</string>
+    <string name="cheat_no_search">Chưa tìm kiếm lần nào - hãy nhấn Tìm kiếm mới trước</string>
+    <string name="cheat_need_history">Lần trước có quá nhiều kết quả để nhớ giá trị của chúng. Hãy thu hẹp trước bằng so sánh giá trị (Bằng, Lớn hơn, ...).</string>
+    <string name="cheat_invalid_search">Tìm kiếm không hợp lệ</string>
+    <string name="cheat_hint">Nhập giá trị bạn thấy trong trò chơi và nhấn Tìm kiếm mới. Thay đổi nó trong trò chơi, quay lại và nhấn Tìm kiếm tiếp. Lặp lại cho đến khi chỉ còn vài địa chỉ.</string>
+    <string name="cheat_results">%1$s kết quả trong %2$d ms</string>
+    <string name="cheat_no_results">Không còn kết quả. Nhấn Đặt lại rồi bắt đầu tìm kiếm mới.</string>
+    <string name="cheat_too_many">%1$s kết quả - quá nhiều để liệt kê. Tiếp tục tìm để thu hẹp.</string>
+    <string name="cheat_too_many_no_history">Quá nhiều kết quả để liệt kê hoặc nhớ giá trị. Tiếp tục tìm với so sánh giá trị (Bằng, Nhỏ hơn, ...).</string>
+    <string name="cheat_unknown_hint">Mọi địa chỉ trong khoảng đều là ứng viên. Thay đổi giá trị trong trò chơi, rồi nhấn Tìm kiếm tiếp với Đã thay đổi / Tăng / Giảm / Không đổi.</string>
+    <string name="cheat_unknown_no_history">Quá nhiều địa chỉ ứng viên để theo dõi. Hãy thu hẹp trước bằng so sánh giá trị (Bằng, Lớn hơn, ...) hoặc khoảng nhỏ hơn.</string>
+    <string name="cheat_page">Trang %1$d / %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">Thêm vào danh sách gian lận (đóng băng)</string>
+    <string name="cheat_result_write">Ghi một giá trị vào đây</string>
+    <string name="cheat_written">Đã ghi</string>
+    <string name="cheat_write_failed">Ghi thất bại - địa chỉ không ghi được</string>
+    <string name="cheat_added">Đã thêm %1$s</string>
+    <string name="cheat_add">Thêm mã gian lận</string>
+    <string name="cheat_edit">Sửa mã gian lận</string>
+    <string name="cheat_name">Tên</string>
+    <string name="cheat_address">Địa chỉ (hex)</string>
+    <string name="cheat_enabled">Bật</string>
+    <string name="cheat_freeze">Đóng băng</string>
+    <string name="cheat_freeze_hint">Đóng băng: ghi giá trị 20 lần mỗi giây. Không đóng băng: chỉ ghi một lần khi bật hoặc khi giá trị thay đổi.</string>
+    <string name="cheat_summary">%1$d mã gian lận cho trò chơi này</string>
+    <string name="cheat_none">Chưa có mã gian lận nào được lưu cho trò chơi này</string>
+    <string name="cheat_remove_all">Xóa tất cả</string>
+    <string name="cheat_remove_all_confirm">Xóa mọi mã gian lận của trò chơi này?</string>
+    <string name="cheat_delete_confirm">Xóa mã gian lận “%s”?</string>
+    <string name="cheat_now">hiện tại: %1$s</string>
+    <string name="cheat_row_hint">Chạm để sửa, nhấn giữ để xóa</string>
+    <string name="game_not_found_title">Không tìm thấy trò chơi</string>
+    <string name="game_not_found_message">Không tìm thấy tệp trò chơi. Thư mục trò chơi có thể đã bị đổi tên hoặc di chuyển.\n\nHãy chọn lại thư mục trò chơi, rồi kéo xuống để làm mới danh sách trò chơi.</string>
+    <string name="game_dir_repick">Chọn thư mục trò chơi</string>
+
     <string name="phone_vibration">Rung điện thoại</string>
 
     <string name="save_state">Lưu trạng thái</string>

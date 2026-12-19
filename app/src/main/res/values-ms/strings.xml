@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">Kedalaman penimbal AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Kedalaman penimbal audio Android, dalam burst peranti. Nilai lebih tinggi menahan kelambatan emulator tanpa audio terputus, dengan mengorbankan latensi.</string>
+    <string name="es_apu_apu_aaudio_log_stats">Log statistik AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">Merekod statistik callback audio Android (jurang, kedalaman baris gilir, underrun) sekali sesaat.</string>
+    <string name="es_debug">Nyahpepijat</string>
+    <string name="es_debug_cheat_dialog_test">Uji dialog cheat</string>
+    <string name="es_hint_debug_cheat_dialog_test">Membuka tetingkap cheat selepas carian contoh N saat selepas pelancaran.</string>
+    <string name="es_debug_cheat_dialog_test_tab">Tab uji dialog cheat</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">Tab untuk cheat_dialog_test: 0 carian, 1 cheat.</string>
+    <string name="es_debug_cheat_test">Uji sendiri enjin cheat</string>
+    <string name="es_hint_debug_cheat_test">Menjalankan uji sendiri enjin cheat sekian saat selepas tajuk dilancarkan (0 = mati).</string>
+    <string name="es_debug_dump_guest_after">Tangguh dump guest</string>
+    <string name="es_hint_debug_dump_guest_after">Saat runtime sebelum dump dicetuskan.</string>
+    <string name="es_debug_dump_guest_len">Panjang dump guest</string>
+    <string name="es_hint_debug_dump_guest_len">Panjang dump guest.</string>
+    <string name="es_debug_dump_guest_len2">Panjang dump guest 2</string>
+    <string name="es_hint_debug_dump_guest_len2">Panjang dump guest kedua.</string>
+    <string name="es_debug_dump_guest_va">Alamat dump guest</string>
+    <string name="es_hint_debug_dump_guest_va">Alamat maya guest yang di-dump hex ke log (0 = mati).</string>
+    <string name="es_debug_dump_guest_va2">Alamat dump guest 2</string>
+    <string name="es_hint_debug_dump_guest_va2">Alamat maya guest kedua yang di-dump dalam snapshot sama (0 = mati).</string>
+    <string name="es_debug_ss_boot_restore">Pulih savestate semasa mula</string>
+    <string name="es_hint_debug_ss_boot_restore">Fail savestate yang akan dipulihkan sejurus selepas pelancaran.</string>
+    <string name="es_debug_ss_boot_restore_delay">Tunggu pemulihan semasa mula</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">Saat maksimum selepas PELANCARAN untuk terus mencuba semula pemulihan (menunggu tajuk sebenar — xex launcher bermula dulu, pemulihan ditolak sehingga ID tajuk sepadan dengan savestate).</string>
+    <string name="es_debug_ss_test">Uji sendiri savestate</string>
+    <string name="es_hint_debug_ss_test">Menyimpan automatik ke savestate/test.sav selepas N saat, memulihkan 15 saat kemudian.</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc bundar ke sifar</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">Membundarkan hasil darab mulsc ke sifar dan bukannya ke genap terdekat. Ini membetulkan geometri buruk dalam beberapa tajuk enjin Volition dan mungkin yang lain. Perlakuan pembundaran ini belum disahkan pada perkakasan sebenar, jadi dinyahdayakan secara lalai.</string>
+    <string name="es_gpu_occlusion_query_full_counters">Pengira penuh pertanyaan oklusi</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">Mengawal emulasi dalam shader bagi pengira ZFail, StencilFail dan Total ZPD untuk melengkapi ujian ZPass natif dan berasaskan pengira.\nKebanyakan tajuk hanya guna pengira ZPass, jadi ini mati secara lalai kerana biasanya perlahan dan penuh penyegerakan readback.\nRTV/FBO menganggar Total dan ZFail, manakala ROV/FSI guna ujian depth/stencil dalam shader untuk mengira semuanya seperti Xenos.</string>
+    <string name="es_gpu_occlusion_query_viz">Pertanyaan keterlihatan VIZ</string>
+    <string name="es_hint_gpu_occlusion_query_viz">Mendayakan ujian keterlihatan VIZ_QUERY (VIZ) untuk draw dengan token VIZ. VIZ ialah versi 360 bagi pertanyaan render bersyarat / predikasi.\nTajuk kebanyakannya guna untuk melawan overdraw, tetapi juga boleh untuk kesan pasca-proses seperti lens flare. Apabila didayakan, pertanyaan oklusi kasar memberi predikat yang, bila tersedia, boleh melangkau draw yang tidak kelihatan.\nOleh sebab VIZ terutamanya mekanisme GPU, kebanyakan penyegerakan readback dielakkan. Namun, VIZ dan pertanyaan oklusi biasa kedua-duanya boleh menyebabkan penalti ketara dengan ROV dan FSI, terutama bila digabung.</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">Nyahdayakan RoundingModeRTE SPIR-V</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">Menyahdayakan keupayaan RoundingModeRTE dalam shader SPIR-V. Dayakan ini untuk membenarkan nyahpepijat shader dalam RenderDoc, yang tidak menyokong keupayaan ini.</string>
+    <string name="es_gpu_window_offset_in_edram">Gunakan ofset tetingkap dalam EDRAM</string>
+    <string name="es_hint_gpu_window_offset_in_edram">Merender setiap tile bingkai predicated tiling pada kedudukan sama seperti prepass depth dengan menggunakan ofset tetingkap dalam EDRAM dan bukannya viewport.\nMembetulkan artifak depth pada tile bawah skrin. Nyahdayakan jika tile mula beralih atau berjalur.\nBerfungsi dengan semua laluan render target. ROV dan FSI menggunakannya pada setiap tile kerana pixel shader mereka mengalamatkan EDRAM terus dan boleh mengofset menyisi atau melepasi hujung EDRAM; RTV dan FBO mengekalkan ofset menyisi, dan tile yang melepasi sasaran, dalam viewport.</string>
+    <string name="es_gpu_xenos_sample_positions">Kedudukan sampel Xenos</string>
+    <string name="es_hint_gpu_xenos_sample_positions">Merasterkan render target MSAA 2x dan 4x pada kedudukan sampel Xenos, seperti perkakasan sebenar, jika GPU dan pemacu menyokongnya.\nHanya terpakai untuk RTV/FBO — render target ROV/FSI sentiasa guna kedudukan Xenos kerana memetakan coverage dengan selamat dan mengira depth dalam shader.</string>
+    <string name="es_gpu_debug">Nyahpepijat</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">Depth alias baca-sahaja</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">Menyamai perlakuan interlock dengan mengendalikan alias warna dan depth berasingan untuk render target hos, mengekalkan depth baca-sahaja terikat apabila warna hanya menulis bit stensil yang tidak digunakan. Boleh sedikit menambah overhead kerana mengekalkan kedua-dua sasaran hos hidup dan terikat.</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">Layan MSAA 2x sebagai 4x</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">Guna MSAA 4x dengan 2 sampel dan bukannya MSAA 2x natif bila tersedia. Untuk ujian kebolehskalaan pada API GPU hos yang 2x tidak wajib. MSAA berkualiti serupa atau lebih teruk dan guna lebih banyak memori.</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">Ujian Pemindahan Kedalaman Tidak Sama</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">Apabila memindahkan data antara render target kedalaman, guna ujian "tidak sama" untuk mengelakkan penulisan semula kedalaman melalui output depth shader jika ia sama dengan yang kini dalam buffer kedalaman sekiranya perjalanan balik data.</string>
+    <string name="es_gpu_debug_dump_shaders">Laluan Longgokkan Pelorek</string>
+    <string name="es_hint_gpu_debug_dump_shaders">Untuk nyahpepijatan shader, laluan untuk dump shader GPU semasa ia dikompilasi.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">Laksanakan VS pada CPU untuk Lukisan Tidak Dipotong</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">Laksanakan vertex shader untuk lukisan dengan clipping dilumpuhkan, terutamanya lukisan screen-space (seperti clears), pada CPU apabila boleh untuk menganggarkan extents EDRAM yang terlibat dalam lukisan.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Laksanakan VS pada CPU untuk Bahagian Belakang PSI</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Jika execute_unclipped_draw_vs_on_cpu didayakan, laksanakan vertex shader untuk lukisan tidak clipped pada CPU walaupun apabila menggunakan pelaksanaan pixel shader interlock (pandangan rasterizer-ordered) dari render backend pada hos.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Laksanakan VS pada CPU dengan Gunting</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Jangan hadkan penggunaan execute_unclipped_draw_vs_on_cpu kepada lukisan bukan scissored sahaja (dengan sisi kanan dan bawah rectangle scissor pada 8192 atau lebih jauh) walaupun jika rectangle scissor hadir, ia biasanya mencukupi untuk menganggarkan ketinggian render target.</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">Paksa Tukar Gelung Garisan kepada Jalur</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">Hanya untuk ujian sokongan downlevel API grafik hos, paksa penukaran CPU line loops ke line strips walaupun hos menyokong primitif line loop secara asli.</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">Paksa Tukar Senarai Sisi Empat kepada Senarai Segitiga</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">Hanya untuk ujian sokongan downlevel API grafik hos, paksa penukaran CPU quad lists ke quad strips walaupun hos menyokong primitif quad list secara asli atau melalui emulasi geometry shader.</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">Paksa Tukar Kipas Segitiga kepada Senarai</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">Hanya untuk ujian sokongan downlevel API grafik hos, paksa penukaran CPU triangle fans ke triangle lists walaupun hos menyokong primitif triangle fan secara asli.</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">Gamma Sasaran Render Sebagai Unorm16</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">Apabila hos tidak boleh menulis piksel 8 bit setiap komponen dengan pengekodan gamma linear sekeping langsung dengan percampuran betul, gunakan format normal tanpa tanda 16-bit, jika disokong, untuk percampuran format sasaran render 8_8_8_8_GAMMA yang betul secara konsep dalam ruang warna linear. Meningkatkan ketepatan untuk format ini, tetapi boleh mengakibatkan kos penyalinan sasaran render jika permainan bertukar antara paparan 8_8_8_8_GAMMA dan 8_8_8_8 untuk sasaran render EDRAM yang sama.</string>
+    <string name="es_gpu_debug_half_pixel_offset">Ofset Separuh Piksel</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">Dayakan sokongan vertex half-pixel offset (D3D9 PA_SU_VTX_CNTL PIX_CENTER). Umumnya permainan sedar tentang half-pixel offset, dan mempunyai ini didayakan ialah tingkah laku yang betul (melumpuhkan ini mungkin merosakkan pasca pemprosesan dengan ketara dalam sesetengah permainan).</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">Abaikan Sokongan Indeks Vertex 32-bit</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">Hanya untuk ujian downlevel API grafik hos (berguna hanya untuk ujian GPU hos tahap Qualcomm Adreno 4xx), paksa indirection atau pre-masking dan pre-swapping indeks vertex 32-bit seolah-olah hos hanya menyokong indeks 24-bit.</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">Klem MRT EDRAM kepada Min</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">Dengan render target hos, jika berbilang render target diikat, anggar julat EDRAM yang diubah suai dalam mana-mana daripadanya tidak lebih besar daripada jarak antara mana-mana dua render target dalam EDRAM, dan bukannya membenarkan yang terakhir menuntut selebihnya EDRAM.</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">Jangan Buang Stensil Dalam Paip Pemindahan</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">Langkau pembuangan bit stensil dalam paip pemindahan sasaran render. Boleh meningkatkan prestasi pada sesetengah GPU.</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">Peta Kiub Tidak Berjahit</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Lumpuhkan penapisan antara muka cube map berhampiran tepi di mana boleh (Vulkan dengan VK_EXT_non_seamless_cube_map) untuk menghasilkan semula tingkah laku Direct3D 9.</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">Indeks Min Cache Primitif</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">Bilangan terkecil indeks tetamu untuk disimpan dalam cache untuk cuba guna semula kemudian dalam bingkai yang sama jika pemprosesan (seperti penukaran jenis primitif atau penggantian indeks reset) dilakukan. Menetapkan ini kepada nilai yang sangat tinggi mungkin mengakibatkan pemprosesan CPU yang berlebihan, manakala nilai yang sangat rendah mungkin mengakibatkan penguncian dan carian yang berlebihan. Nilai negatif melumpuhkan caching.</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">Julat Penuh RT SNORM16</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">Apabila hos hanya boleh menyokong render target 16_16 dan 16_16_16_16 sebagai -1...1, peta semula -32...32 kepada -1...1 untuk menggunakan julat nilai penuh yang mungkin, dengan mengorbankan ketepatan blending pendaraban.</string>
+    <string name="es_gpu_debug_store_shaders">Simpan Pelorek</string>
+    <string name="es_hint_gpu_debug_store_shaders">Simpan shader secara berterusan dan muatkannya semasa memuatkan permainan untuk mengelakkan lonjakan runtime dan beku semasa bermain permainan bukan untuk kali pertama.</string>
+    <string name="es_gpu_debug_target_trace_file">Fail Jejak Sasaran</string>
+    <string name="es_hint_gpu_debug_target_trace_file">Menentukan fail jejak untuk dimuatkan.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">Had Keras Cache Tekstur</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">Penggunaan memori tekstur hos maksimum (dalam megabait) di atas yang tekstur akan dimusnahkan secepat mungkin.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">Had RTT Cache Tekstur</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">Sebahagian daripada belanjawan memori tekstur hos (dalam megabait) yang akan diskalakan oleh skala resolusi lukisan semasa.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">Had Lembut Cache Tekstur</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">Penggunaan memori tekstur hos maksimum (dalam megabait) di atas yang tekstur lama akan dimusnahkan.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">Jangka Hayat Lembut Cache Tekstur</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">Saat tekstur hendaklah tidak digunakan untuk dianggap cukup lama untuk dipadam jika penggunaan memori tekstur melebihi texture_cache_memory_limit_soft.</string>
+    <string name="es_gpu_debug_tiled_shared_memory">Memori Kongsi Berjubin</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">Dayakan sumber berjubin/sparse untuk sokongan ruang alamat besar yang cekap. Lumpuhkan untuk keserasian penyahpepijat grafik.</string>
+    <string name="es_gpu_debug_trace_dump_path">Laluan Longgokan Jejak</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">Laluan output untuk fail yang dibuang.</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">Awalan Jejak GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">Laluan prefix untuk fail jejak GPU.</string>
+    <string name="es_gpu_debug_trace_gpu_stream">Jejak Aliran GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">Jejak semua paket GPU.</string>
+    <string name="es_kernel_allow_mic_initialization">Benarkan pemulaan mikrofon</string>
+    <string name="es_hint_kernel_allow_mic_initialization">Dayakan pemulaan mikrofon.\nTetapkan true hanya apabila menguji fungsi berkaitan mikrofon.</string>
+    <string name="es_kernel_guest_scheduler">Penjadual guest</string>
+    <string name="es_hint_kernel_guest_scheduler">Menjalankan bebenang guest seperti kernel Xbox 360: satu bebenang per CPU guest, keutamaan tertinggi dulu, keutamaan sama berputar setiap 20 ms. Mati = setiap bebenang guest berjalan pada bebenang hos sendiri serentak.</string>
+    <string name="es_kernel_sched_async_preempt">Preemption tak segerak penjadual</string>
+    <string name="es_hint_kernel_sched_async_preempt">Membenarkan penjadual guest menggantung bebenang yang tersekat dalam gelung tanpa titik selamat apabila perlu menyerahkan CPU-nya.</string>
+    <string name="es_kernel_sched_dump_interval_ms">Selang dump penjadual (ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">Dengan penjadual guest: setiap N milisaat menulis kedudukan setiap bebenang guest (keadaan penjadual, objek kernel yang ditunggu, stack panggilan guest, arahan guest yang dilaksanakan) ke log. 0 = mati.</string>
+    <string name="es_kernel_sched_sample_handle">Handle sampel penjadual</string>
+    <string name="es_hint_kernel_sched_sample_handle">Dengan sched_dump_interval_ms: hanya mengambil sampel bebenang guest dengan handle ini (stack panggilan guestnya), dan bukannya men-dump semua bebenang.</string>
+    <string name="es_kernel_sched_starve_ms">Boost kebuluran penjadual (ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">Dengan penjadual guest: bebenang yang kekal sedia sekian milisaat tanpa mendapat CPU kerana bebenang keutamaan lebih tinggi terus berjalan di sana dinaikkan ke puncak julat keutamaan dinamik dan turun satu aras per slice masa ke keutamaan sendiri. 0 = mati.</string>
+    <string name="es_kernel_sched_trace">Trace penjadual</string>
+    <string name="es_hint_kernel_sched_trace">Merekod setiap keputusan penjadual guest.</string>
+    <string name="es_kernel_sched_trace_path">Fail trace penjadual</string>
+    <string name="es_hint_kernel_sched_trace_path">Dengan sched_trace: menulis trace sekali gus ke fail ini (log xenia menyusun semula dan menggugurkan baris bawah beban) dan bukannya ke log.</string>
+    <string name="es_kernel_sched_watch">Alamat pantau penjadual</string>
+    <string name="es_hint_kernel_sched_watch">Dengan sched_dump_interval_ms: alamat guest (hex, dipisah koma) yang 64 bait pertamanya ditulis pada setiap dump. Mesti memori committed.</string>
+    <string name="es_kernel_sched_yield_to_lower">Serah ke keutamaan lebih rendah</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">Dengan penjadual guest: NtYieldExecution dan KeDelayExecutionThread timeout sifar menyerahkan CPU ke bebenang sedia terbaik walaupun keutamaannya lebih rendah daripada pemanggil, seperti konsol sebenar. Mati: hanya bebenang keutamaan sama atau lebih tinggi mengambil alih.</string>
+    <string name="es_logging_disassemble_pm4">Nyahhimpun Paket PM4</string>
+    <string name="es_hint_logging_disassemble_pm4">Hanya melakukan sesuatu dalam build nyahpepijat, jika ditetapkan akan nyahhimpun dan log semua paket PM4 yang dihantar ke CP.</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">Log Penulisan Daftar GPU</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">Hanya melakukan sesuatu dalam build nyahpepijat, jika ditetapkan akan log setiap tulisan ke register gpu yang dilakukan oleh tetamu.</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">Log Permulaan Ringbuffer</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">Hanya melakukan sesuatu dalam build nyahpepijat, jika ditetapkan akan log pseudo-stacktrace benang tetamu yang menulis kedudukan baca baharu.</string>
+    <string name="font_file_path_dialog_add_hint">Tambah fon tersuai (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">Cheat</string>
+    <string name="cheat_title">Cheat</string>
+    <string name="cheat_tab_search">Cari</string>
+    <string name="cheat_tab_cheats">Cheat</string>
+    <string name="cheat_close">Tutup</string>
+    <string name="cheat_col_header">Alamat      Sebelum   →  Sekarang</string>
+    <string name="cheat_no_game">Tiada permainan sedang berjalan</string>
+    <string-array name="cheat_types">
+        <item>Bait (u8)</item>
+        <item>2 bait (u16)</item>
+        <item>4 bait (u32)</item>
+        <item>8 bait (u64)</item>
+        <item>Float (f32)</item>
+        <item>Double (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>Sama</item>
+        <item>Tidak sama</item>
+        <item>Lebih besar</item>
+        <item>Lebih besar atau sama</item>
+        <item>Lebih kecil</item>
+        <item>Lebih kecil atau sama</item>
+        <item>Antara</item>
+        <item>Berubah</item>
+        <item>Tidak berubah</item>
+        <item>Bertambah</item>
+        <item>Berkurang</item>
+        <item>Nilai awal tidak diketahui</item>
+    </string-array>
+    <string name="cheat_aligned">Terjajar</string>
+    <string name="cheat_value">Nilai</string>
+    <string name="cheat_value_and">dan</string>
+    <string name="cheat_hex_values">Nilai heks</string>
+    <string name="cheat_range_from">Dari (hex)</string>
+    <string name="cheat_range_to">Hingga (hex)</string>
+    <string name="cheat_new_search">Carian baharu</string>
+    <string name="cheat_next_search">Carian seterusnya</string>
+    <string name="cheat_reset">Tetapkan semula</string>
+    <string name="cheat_prev">Sebelumnya</string>
+    <string name="cheat_page_next">Seterusnya</string>
+    <string name="cheat_searching">Mencari...</string>
+    <string name="cheat_invalid_value">Bukan nombor yang sah untuk jenis ini</string>
+    <string name="cheat_invalid_range">Hujung julat mesti lebih besar daripada permulaannya</string>
+    <string name="cheat_invalid_address">Bukan alamat heks yang sah</string>
+    <string name="cheat_no_search">Belum ada carian - tekan Carian baharu dahulu</string>
+    <string name="cheat_need_history">Terlalu banyak keputusan kali terakhir untuk mengingati nilainya. Perkecilkan dahulu dengan perbandingan nilai (Sama, Lebih besar, ...).</string>
+    <string name="cheat_invalid_search">Carian tidak sah</string>
+    <string name="cheat_hint">Taip nilai yang anda lihat dalam permainan dan tekan Carian baharu. Ubahkannya dalam permainan, kembali dan tekan Carian seterusnya. Ulang sehingga tinggal beberapa alamat.</string>
+    <string name="cheat_results">%1$s keputusan dalam %2$d ms</string>
+    <string name="cheat_no_results">Tiada keputusan lagi. Tekan Tetapkan semula, kemudian mulakan carian baharu.</string>
+    <string name="cheat_too_many">%1$s keputusan - terlalu banyak untuk disenaraikan. Teruskan mencari untuk mengecilkannya.</string>
+    <string name="cheat_too_many_no_history">Terlalu banyak keputusan untuk disenaraikan atau diingati nilainya. Teruskan mencari dengan perbandingan nilai (Sama, Lebih kecil, ...).</string>
+    <string name="cheat_unknown_hint">Setiap alamat dalam julat ialah calon. Ubah nilai dalam permainan, kemudian tekan Carian seterusnya dengan Berubah / Bertambah / Berkurang / Tidak berubah.</string>
+    <string name="cheat_unknown_no_history">Terlalu banyak alamat calon untuk dijejaki. Perkecilkan dahulu dengan perbandingan nilai (Sama, Lebih besar, ...) atau julat yang lebih kecil.</string>
+    <string name="cheat_page">Halaman %1$d daripada %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">Tambah ke cheat (beku)</string>
+    <string name="cheat_result_write">Tulis nilai di sini</string>
+    <string name="cheat_written">Ditulis</string>
+    <string name="cheat_write_failed">Gagal menulis - alamat tidak boleh ditulis</string>
+    <string name="cheat_added">%1$s ditambah</string>
+    <string name="cheat_add">Tambah cheat</string>
+    <string name="cheat_edit">Edit cheat</string>
+    <string name="cheat_name">Nama</string>
+    <string name="cheat_address">Alamat (hex)</string>
+    <string name="cheat_enabled">Diaktifkan</string>
+    <string name="cheat_freeze">Bekukan</string>
+    <string name="cheat_freeze_hint">Bekukan: menulis nilai 20 kali sesaat. Tanpa beku: menulis sekali apabila diaktifkan atau apabila nilai berubah.</string>
+    <string name="cheat_summary">%1$d cheat untuk permainan ini</string>
+    <string name="cheat_none">Belum ada cheat disimpan untuk permainan ini</string>
+    <string name="cheat_remove_all">Buang semua</string>
+    <string name="cheat_remove_all_confirm">Padam semua cheat permainan ini?</string>
+    <string name="cheat_delete_confirm">Padam cheat “%s”?</string>
+    <string name="cheat_now">sekarang: %1$s</string>
+    <string name="cheat_row_hint">Ketik untuk edit, tekan lama untuk padam</string>
+    <string name="game_not_found_title">Permainan tidak ditemui</string>
+    <string name="game_not_found_message">Fail permainan tidak dapat ditemui. Folder permainan mungkin telah dinamakan semula atau dialihkan.\n\nPilih folder permainan sekali lagi, kemudian tarik ke bawah untuk menyegarkan senarai permainan.</string>
+    <string name="game_dir_repick">Pilih folder permainan</string>
+
     <string name="phone_vibration">Getaran Telefon</string>
 
     <string name="save_state">Simpan Keadaan</string>

@@ -266,6 +266,23 @@ static toml::table* j_open_config_file(JNIEnv* env, jobject self, jstring config
     }
 }
 
+// Split "GPU|Debug|key" into ["GPU","Debug","key"] so nested TOML tables
+// (e.g. [GPU.Debug]) can be addressed from the settings UI.
+static std::vector<std::string> split_config_tag(const std::string& tag) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        size_t pos = tag.find('|', start);
+        if (pos == std::string::npos) {
+            parts.push_back(tag.substr(start));
+            break;
+        }
+        parts.push_back(tag.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return parts;
+}
+
 static jstring j_load_config_entry(JNIEnv* env, jobject self, toml::table* config_table, jstring tag) {
     if (!config_table) {
         return NULL;
@@ -276,17 +293,21 @@ static jstring j_load_config_entry(JNIEnv* env, jobject self, toml::table* confi
     std::string tag_str(tag_cstr);
     env->ReleaseStringUTFChars(tag, tag_cstr);
 
-    size_t pos = tag_str.find('|');
-    std::string table_name = tag_str.substr(0, pos);
-    std::string key_name = tag_str.substr(pos + 1);
-
-    toml::node* table_node_ptr = config_table->get(table_name);
-    if (!table_node_ptr || !table_node_ptr->is_table()) {
+    std::vector<std::string> parts = split_config_tag(tag_str);
+    if (parts.size() < 2) {
         return NULL;
     }
 
-    toml::table* nested_table = table_node_ptr->as_table();
-    toml::node* value_node = nested_table->get(key_name);
+    // Walk nested tables for all segments except the last one (the value key).
+    toml::table* table = config_table;
+    for (size_t i = 0; i + 1 < parts.size(); i++) {
+        toml::node* table_node_ptr = table->get(parts[i]);
+        if (!table_node_ptr || !table_node_ptr->is_table()) {
+            return NULL;
+        }
+        table = table_node_ptr->as_table();
+    }
+    toml::node* value_node = table->get(parts.back());
     if (!value_node) {
         return NULL;
     }
@@ -333,19 +354,23 @@ static void j_save_config_entry(JNIEnv* env, jobject self, toml::table* config_t
     env->ReleaseStringUTFChars(tag, tag_cstr);
     env->ReleaseStringUTFChars(val, val_cstr);
 
-    size_t pos = tag_str.find('|');
-    std::string table_name = tag_str.substr(0, pos);
-    std::string key_name = tag_str.substr(pos + 1);
-
-    toml::node* table_node_ptr = config_table->get(table_name);
-    toml::table* table = nullptr;
-
-    if (table_node_ptr && table_node_ptr->is_table()) {
-        table = table_node_ptr->as_table();
-    } else {
-        auto result = config_table->emplace<toml::table>(table_name);
-        table = result.first->second.as_table();
+    std::vector<std::string> parts = split_config_tag(tag_str);
+    if (parts.size() < 2) {
+        return;
     }
+
+    // Walk/create nested tables for all segments except the last one.
+    toml::table* table = config_table;
+    for (size_t i = 0; i + 1 < parts.size(); i++) {
+        toml::node* table_node_ptr = table->get(parts[i]);
+        if (table_node_ptr && table_node_ptr->is_table()) {
+            table = table_node_ptr->as_table();
+        } else {
+            auto result = table->emplace<toml::table>(parts[i]);
+            table = result.first->second.as_table();
+        }
+    }
+    const std::string& key_name = parts.back();
 
     auto is_float_number = [](const std::string& str) {
         if(std::count(str.begin(), str.end(), '.')!=1) return false;

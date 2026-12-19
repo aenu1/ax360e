@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">AAudio バッファ深度</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Android オーディオバッファの深度（デバイスバースト単位）。値を大きくするとエミュレータの低速化時にも音声が途切れにくくなりますが、レイテンシが増えます。</string>
+    <string name="es_apu_apu_aaudio_log_stats">AAudio 統計ログ</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">Android オーディオコールバックの統計（ギャップ、キュー深度、アンダーラン）を 1 秒ごとに記録します。</string>
+    <string name="es_debug">デバッグ</string>
+    <string name="es_debug_cheat_dialog_test">チートダイアログテスト</string>
+    <string name="es_hint_debug_cheat_dialog_test">起動から N 秒後にサンプル検索を行い、チートウィンドウを開きます。</string>
+    <string name="es_debug_cheat_dialog_test_tab">チートダイアログテストのタブ</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">cheat_dialog_test のタブ: 0 検索、1 チート。</string>
+    <string name="es_debug_cheat_test">チートエンジン自己テスト</string>
+    <string name="es_hint_debug_cheat_test">タイトル起動から指定秒数後にチートエンジンの自己テストを実行します（0 = オフ）。</string>
+    <string name="es_debug_dump_guest_after">ゲストダンプ遅延</string>
+    <string name="es_hint_debug_dump_guest_after">ダンプが発火するまでの実行秒数。</string>
+    <string name="es_debug_dump_guest_len">ゲストダンプ長</string>
+    <string name="es_hint_debug_dump_guest_len">ゲストダンプの長さ。</string>
+    <string name="es_debug_dump_guest_len2">ゲストダンプ長 2</string>
+    <string name="es_hint_debug_dump_guest_len2">2 番目のゲストダンプの長さ。</string>
+    <string name="es_debug_dump_guest_va">ゲストダンプアドレス</string>
+    <string name="es_hint_debug_dump_guest_va">ログに 16 進ダンプするゲスト仮想アドレス（0 = オフ）。</string>
+    <string name="es_debug_dump_guest_va2">ゲストダンプアドレス 2</string>
+    <string name="es_hint_debug_dump_guest_va2">同じスナップショットでダンプする 2 番目のゲスト仮想アドレス（0 = オフ）。</string>
+    <string name="es_debug_ss_boot_restore">起動時にセーブステートを復元</string>
+    <string name="es_hint_debug_ss_boot_restore">起動直後に復元するセーブステートファイル。</string>
+    <string name="es_debug_ss_boot_restore_delay">起動時復元の待機時間</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">起動後に復元を再試行し続ける最大秒数（実際のタイトルを待ちます。先に launcher xex が起動し、タイトル ID がセーブステートと一致するまで復元は拒否されます）。</string>
+    <string name="es_debug_ss_test">セーブステート自己テスト</string>
+    <string name="es_hint_debug_ss_test">N 秒後に savestate/test.sav へ自動保存し、15 秒後に復元します。</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc をゼロ方向に丸める</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">mulsc の積を最近接偶数ではなくゼロ方向に丸めます。複数の Volition エンジンタイトルやその他のタイトルのジオメトリ不具合を修正します。この丸め動作は実機で確認されていないため、既定では無効です。</string>
+    <string name="es_gpu_occlusion_query_full_counters">オクルージョンクエリ完全カウンタ</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">ネイティブおよびカウンタベースの ZPass テストを補完するため、シェーダ内で ZFail、StencilFail、Total ZPD カウンタをエミュレートするかを制御します。\nほとんどのタイトルは ZPass カウンタのみを使うため、通常は低速でリードバック同期が多いため既定ではオフです。\nRTV/FBO は Total と ZFail を近似し、ROV/FSI はシェーダ内の深度/ステンシルテストで Xenos と同様にすべてをカウントします。</string>
+    <string name="es_gpu_occlusion_query_viz">VIZ 可視性クエリ</string>
+    <string name="es_hint_gpu_occlusion_query_viz">VIZ トークンを持つ描画に対して VIZ_QUERY（VIZ）可視性テストを有効にします。VIZ は 360 版の条件付きレンダリング/プレディケーションクエリです。\nタイトルは主にオーバードロー対策に使いますが、レンズフレアなどのポストプロセス効果にも使えます。有効にすると粗いオクルージョンクエリがプレディケートを供給し、利用可能な場合は見えない描画をスキップできます。\nVIZ は主に GPU の仕組みなのでリードバック同期の大半を回避できます。ただし VIZ と通常のオクルージョンクエリはどちらも ROV と FSI で顕著な低下を招く可能性があり、特に併用時はそうです。</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">SPIR-V RoundingModeRTE を無効化</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">SPIR-V シェーダの RoundingModeRTE 機能を無効にします。この機能をサポートしない RenderDoc でシェーダデバッグを行う場合に有効にしてください。</string>
+    <string name="es_gpu_window_offset_in_edram">ウィンドウオフセットを EDRAM で適用</string>
+    <string name="es_hint_gpu_window_offset_in_edram">プレディケーテッドタイリングフレームの各タイルを、ビューポートではなく EDRAM でウィンドウオフセットを適用することで深度プレパスと同じ位置にレンダリングします。\n画面下部タイルの深度アーティファクトを修正します。タイルがずれたり帯状になり始めたら無効にしてください。\nすべてのレンダーターゲットパスで動作します。ROV と FSI はピクセルシェーダが EDRAM を直接アドレス指定し横方向や EDRAM 末尾を超えてオフセットできるため各タイルに適用します。RTV と FBO は横方向オフセットを維持し、ターゲットを超えるタイルはビューポートでオフセットします。</string>
+    <string name="es_gpu_xenos_sample_positions">Xenos サンプル位置</string>
+    <string name="es_hint_gpu_xenos_sample_positions">GPU とドライバが対応していれば、2x/4x MSAA レンダーターゲットを実機と同様の Xenos サンプル位置でラスタライズします。\nRTV/FBO のみに適用されます。ROV/FSI レンダーターゲットは常に Xenos 位置を使います。カバレッジを安全にマップし深度をシェーダ内で計算するためです。</string>
+    <string name="es_gpu_debug">デバッグ</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">エイリアス深度を読み取り専用</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">ホストレンダーターゲットの分離したカラー/深度エイリアスを処理して interlock 動作に合わせ、カラーが未使用のステンシルビットのみを書くときは読み取り専用深度をバインドしたままにします。両方のホストターゲットを有効かつバインドしたままにするためオーバーヘッドがわずかに増える場合があります。</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">2x MSAA を 4x として扱う</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">利用可能な場合、ネイティブ 2x MSAA の代わりに 2 サンプルの 4x MSAA を使います。2x が必須でないホスト GPU API でのスケーラビリティテスト用です。MSAA の品質は同等かそれ以下で、メモリをより多く使います。</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">深度転送不等テスト</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">深度レンダーターゲット間でデータを転送する際、データのラウンドトリップの場合、深度バッファ内の現在のものと同じ場合にシェーダー深度出力を介して深度の書き換えを避けるために「等しくない」テストを使用します。</string>
+    <string name="es_gpu_debug_dump_shaders">シェーダーダンプパス</string>
+    <string name="es_hint_gpu_debug_dump_shaders">シェーダーデバッグ用。コンパイル時に GPU シェーダーをダンプするパス。</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">クリップされていない描画のVSをCPUで実行</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">クリッピング無効の描画（主にスクリーンスペース描画（クリアなど））の頂点シェーダーを CPU で実行して、描画に関連する EDRAM の範囲を推定します（可能な場合）。</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">PSIバックエンドのVSをCPUで実行</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">execute_unclipped_draw_vs_on_cpu が有効な場合、ホストのレンダリングバックエンドのピクセルシェーダーインターロック（ラスターライザーオーダービュー）実装を使用している場合でも、クリップされていない描画の頂点シェーダーを CPU で実行します。</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">シザー付きでVSをCPUで実行</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">シザー矩形が存在する場合、通常はレンダーターゲットの高さを推定するのに十分ですが、execute_unclipped_draw_vs_on_cpu の使用を非シザー描画（シザー矩形の右側と下側が 8192 以上）に制限しないでください。</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">ラインループをストリップに強制変換</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">ホストグラフィックス API ダウンレベルサポートテスト専用。ホストがネイティブでラインループプリミティブをサポートしている場合でも、CPU によるラインループからラインストリップへの変換を強制します。</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">クワッドリストを三角形リストに強制変換</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">ホストグラフィックス API ダウンレベルサポートテスト専用。ホストがネイティブまたはジオメトリシェーダーエミュレーションを介してクワッドリストプリミティブをサポートしている場合でも、CPU によるクワッドリストからクワッドストリップへの変換を強制します。</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">三角形ファンをリストに強制変換</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">ホストグラフィックス API ダウンレベルサポートテスト専用。ホストがネイティブでトライアングルファンプリミティブをサポートしている場合でも、CPU によるトライアングルファンからトライアングルリストへの変換を強制します。</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">ガンマレンダーターゲットをUnorm16として扱う</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">ホストが正しいブレンディングで区分線形ガンマエンコーディングの8ビット/コンポーネントピクセルを直接書き込めない場合、サポートされていれば16ビット符号なし正規化フォーマットを使用して、線形色空間での8_8_8_8_GAMMAレンダーターゲットフォーマットのブレンディングを概念的に正しく行います。このフォーマットの精度は大幅に向上しますが、ゲームが同じEDRAMレンダーターゲットの8_8_8_8_GAMMAビューと8_8_8_8ビューを切り替える場合、レンダーターゲットのコピーコストが発生する可能性があります。</string>
+    <string name="es_gpu_debug_half_pixel_offset">半ピクセルオフセット</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">頂点半ピクセルオフセット（D3D9 PA_SU_VTX_CNTL PIX_CENTER）のサポートを有効にします。一般的にゲームは半ピクセルオフセットを認識しており、これを有効にすることが正しい動作です（これを無効にすると、一部のゲームでポストプロセッシングが大幅に破損する可能性があります）。</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">32ビット頂点インデックスサポートを無視</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">ホストグラフィックス API ダウンレベルテスト専用（Qualcomm Adreno 4xx レベルのホスト GPU テストにのみ有用）。ホストが 24 ビットインデックスのみをサポートしているかのように、32 ビット頂点インデックスの間接参照または事前マスキングと事前スワップを強制します。</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">MRT EDRAMを最小にクランプ</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">ホストレンダーターゲットを使用し、複数のレンダーターゲットがバインドされている場合、最後のものが EDRAM の残りを主張するのではなく、EDRAM 内の任意の 2 つのレンダーターゲット間の距離よりも大きくならないように、それらのいずれかで変更された EDRAM 範囲を推定します。</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">転送パイプラインでステンシル破棄なし</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">レンダーターゲット転送パイプラインでステンシルビットの破棄をスキップします。一部のGPUでパフォーマンスが向上する場合があります。</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">シームレスでないキューブマップ</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Direct3D 9 の動作を再現するために、可能な限りエッジ近くのキューブマップ面間のフィルタリングを無効にします（VK_EXT_non_seamless_cube_map を使用した Vulkan）。</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">プリミティブキャッシュ最小インデックス</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">処理（プリミティブタイプ変換またはリセットインデックス置換など）が実行される場合、同じフレームで後で再利用を試みるためにキャッシュに保存するゲストインデックスの最小数。これを非常に高い値に設定すると過度の CPU 処理につながる可能性があり、非常に低い値に設定すると過度のロックとルックアップにつながる可能性があります。負の値はキャッシングを無効にします。</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">SNORM16 RTフルレンジ</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">ホストが 16_16 および 16_16_16_16 レンダーターゲットを -1...1 としてのみサポートできる場合、乗算ブレンディングの正確さを犠牲にして、-32...32 を -1...1 にリマップして可能な値の全範囲を使用します。</string>
+    <string name="es_gpu_debug_store_shaders">シェーダーを保存</string>
+    <string name="es_hint_gpu_debug_store_shaders">シェーダーを永続的に保存し、ゲームを 2 回目以降にプレイする時のランタイムスパイクとフリーズを避けるために、ゲームの読み込み時にロードします。</string>
+    <string name="es_gpu_debug_target_trace_file">ターゲットトレースファイル</string>
+    <string name="es_hint_gpu_debug_target_trace_file">ロードするトレースファイルを指定します。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">テクスチャキャッシュハードリミット</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">ホストテクスチャメモリ使用量の最大値（メガバイト）。これを超えるとテクスチャはできるだけ早く破棄されます。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">テクスチャキャッシュRTTリミット</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">現在の描画解像度スケールによってスケーリングされるホストテクスチャメモリ予算の一部（メガバイト）。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">テクスチャキャッシュソフトリミット</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">ホストテクスチャメモリ使用量の最大値（メガバイト）。これを超えると古いテクスチャが破棄されます。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">テクスチャキャッシュソフトライフタイム</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">テクスチャメモリ使用量が texture_cache_memory_limit_soft を超えた場合、削除するのに十分な古さと見なされるためにテクスチャが未使用であるべき秒数。</string>
+    <string name="es_gpu_debug_tiled_shared_memory">タイル共有メモリ</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">効率的な大規模アドレス空間サポートのためにタイル/スパースリソースを有効にします。グラフィックスデバッガの互換性のためには無効にします。</string>
+    <string name="es_gpu_debug_trace_dump_path">トレースダンプパス</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">ダンプされたファイルの出力パス。</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">GPUトレースプレフィックス</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">GPU トレースファイルのプレフィックスパス。</string>
+    <string name="es_gpu_debug_trace_gpu_stream">GPUストリームをトレース</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">すべての GPU パケットをトレースします。</string>
+    <string name="es_kernel_allow_mic_initialization">マイク初期化を許可</string>
+    <string name="es_hint_kernel_allow_mic_initialization">マイク初期化を有効にします。\nマイク関連機能をテストするときのみ true に設定してください。</string>
+    <string name="es_kernel_guest_scheduler">ゲストスケジューラ</string>
+    <string name="es_hint_kernel_guest_scheduler">Xbox 360 カーネルと同じ方式でゲストスレッドを実行します: ゲスト CPU ごとに 1 スレッド、高優先度が先、同優先度は 20ms ごとに巡回。オフ = 各ゲストスレッドがそれぞれのホストスレッドで同時に実行されます。</string>
+    <string name="es_kernel_sched_async_preempt">スケジューラ非同期プリエンプト</string>
+    <string name="es_hint_kernel_sched_async_preempt">ゲストスケジューラが、CPU を譲る必要があるときにセーフポイントのないループで停止しているスレッドをサスペンドできるようにします。</string>
+    <string name="es_kernel_sched_dump_interval_ms">スケジューラダンプ間隔 (ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">ゲストスケジューラ使用時: N ミリ秒ごとに各ゲストスレッドの位置（スケジューラ状態、待機中のカーネルオブジェクト、ゲストコールスタック、実行中のゲスト命令）をログに書き込みます。0 = オフ。</string>
+    <string name="es_kernel_sched_sample_handle">スケジューラサンプルハンドル</string>
+    <string name="es_hint_kernel_sched_sample_handle">sched_dump_interval_ms と併用: 全スレッドをダンプする代わりに、このハンドルのゲストスレッド（そのゲストコールスタック）のみをサンプリングします。</string>
+    <string name="es_kernel_sched_starve_ms">スケジューラ飢餓ブースト (ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">ゲストスケジューラ使用時: 高優先度スレッドが実行され続けているためにこのミリ秒数 CPU を得られずレディ状態のスレッドは、動的先優先度範囲の最上位に引き上げられ、タイムスライスごとに 1 段階ずつ自身の優先度に戻ります。0 = オフ。</string>
+    <string name="es_kernel_sched_trace">スケジューラトレース</string>
+    <string name="es_hint_kernel_sched_trace">ゲストスケジューラのすべての決定を記録します。</string>
+    <string name="es_kernel_sched_trace_path">スケジューラトレースファイル</string>
+    <string name="es_hint_kernel_sched_trace_path">sched_trace と併用: トレースをログではなくこのファイルに一括書き込みします（xenia ログは高負荷時に行を並べ替えたり欠落させたりします）。</string>
+    <string name="es_kernel_sched_watch">スケジューラ監視アドレス</string>
+    <string name="es_hint_kernel_sched_watch">sched_dump_interval_ms と併用: 各ダンプで先頭 64 バイトを書き込むゲストアドレス（16 進、カンマ区切り）。コミット済みメモリである必要があります。</string>
+    <string name="es_kernel_sched_yield_to_lower">低優先度へ譲る</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">ゲストスケジューラ使用時: NtYieldExecution とタイムアウト 0 の KeDelayExecutionThread は、実機と同様に呼び出し元より優先度が低くても最良のレディスレッドに CPU を譲ります。オフ: 同等以上の優先度のスレッドのみが引き継ぎます。</string>
+    <string name="es_logging_disassemble_pm4">PM4パケットを逆アセンブル</string>
+    <string name="es_hint_logging_disassemble_pm4">デバッグビルドでのみ機能します。設定すると、CP に送信されたすべての PM4 パケットを逆アセンブルしてログ記録します。</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">GPUレジスタ書き込みをログに記録</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">デバッグビルドでのみ機能します。設定すると、ゲストによって行われた gpu レジスタへのすべての書き込みをログ記録します。</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">リングバッファキックオフをログに記録</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">デバッグビルドでのみ機能します。設定すると、新しい読み取り位置を書き込んだゲストスレッドの擬似スタックトレースをログ記録します。</string>
+    <string name="font_file_path_dialog_add_hint">カスタムフォントを追加 (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">チート</string>
+    <string name="cheat_title">チート</string>
+    <string name="cheat_tab_search">検索</string>
+    <string name="cheat_tab_cheats">チート一覧</string>
+    <string name="cheat_close">閉じる</string>
+    <string name="cheat_col_header">アドレス      変更前   →  現在</string>
+    <string name="cheat_no_game">実行中のゲームがありません</string>
+    <string-array name="cheat_types">
+        <item>バイト (u8)</item>
+        <item>2 バイト (u16)</item>
+        <item>4 バイト (u32)</item>
+        <item>8 バイト (u64)</item>
+        <item>浮動小数点 (f32)</item>
+        <item>倍精度 (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>等しい</item>
+        <item>等しくない</item>
+        <item>より大きい</item>
+        <item>以上</item>
+        <item>より小さい</item>
+        <item>以下</item>
+        <item>範囲内</item>
+        <item>変化した</item>
+        <item>変化なし</item>
+        <item>増加した</item>
+        <item>減少した</item>
+        <item>初期値不明</item>
+    </string-array>
+    <string name="cheat_aligned">アライン</string>
+    <string name="cheat_value">値</string>
+    <string name="cheat_value_and">～</string>
+    <string name="cheat_hex_values">16進数表示</string>
+    <string name="cheat_range_from">開始アドレス (hex)</string>
+    <string name="cheat_range_to">終了アドレス (hex)</string>
+    <string name="cheat_new_search">新規検索</string>
+    <string name="cheat_next_search">続けて検索</string>
+    <string name="cheat_reset">リセット</string>
+    <string name="cheat_prev">前へ</string>
+    <string name="cheat_page_next">次へ</string>
+    <string name="cheat_searching">検索中...</string>
+    <string name="cheat_invalid_value">この型では有効な数値ではありません</string>
+    <string name="cheat_invalid_range">終了アドレスは開始アドレスより大きくしてください</string>
+    <string name="cheat_invalid_address">有効な16進アドレスではありません</string>
+    <string name="cheat_no_search">まだ検索していません。先に「新規検索」を押してください</string>
+    <string name="cheat_need_history">前回の結果が多すぎて値を記憶できません。まず値の比較（等しい、より大きい など）で絞り込んでください。</string>
+    <string name="cheat_invalid_search">無効な検索です</string>
+    <string name="cheat_hint">ゲーム内で表示されている値を入力して「新規検索」を押します。ゲーム内で値を変化させてから戻り、「続けて検索」を押します。アドレスが数件になるまで繰り返してください。</string>
+    <string name="cheat_results">%1$s 件（%2$d ms）</string>
+    <string name="cheat_no_results">結果がありません。「リセット」を押して新しく検索してください。</string>
+    <string name="cheat_too_many">%1$s 件 - 多すぎて表示できません。検索を続けて絞り込んでください。</string>
+    <string name="cheat_too_many_no_history">結果が多すぎて表示も値の記憶もできません。値の比較（等しい、より小さい など）で検索を続けてください。</string>
+    <string name="cheat_unknown_hint">範囲内のすべてのアドレスが候補です。ゲーム内で値を変化させ、「変化した / 増加した / 減少した / 変化なし」で続けて検索してください。</string>
+    <string name="cheat_unknown_no_history">候補アドレスが多すぎて追跡できません。まず値の比較（等しい、より大きい など）か、より小さい範囲で絞り込んでください。</string>
+    <string name="cheat_page">%1$d / %2$d ページ</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">チートに追加（固定）</string>
+    <string name="cheat_result_write">ここに値を書き込む</string>
+    <string name="cheat_written">書き込みました</string>
+    <string name="cheat_write_failed">書き込み失敗 - このアドレスには書き込めません</string>
+    <string name="cheat_added">%1$s を追加しました</string>
+    <string name="cheat_add">チートを追加</string>
+    <string name="cheat_edit">チートを編集</string>
+    <string name="cheat_name">名前</string>
+    <string name="cheat_address">アドレス (hex)</string>
+    <string name="cheat_enabled">有効</string>
+    <string name="cheat_freeze">固定</string>
+    <string name="cheat_freeze_hint">固定：毎秒20回値を書き込み続けます。固定なし：有効時または値が変わったときに一度だけ書き込みます。</string>
+    <string name="cheat_summary">このゲームのチート：%1$d 件</string>
+    <string name="cheat_none">このゲームのチートはまだ保存されていません</string>
+    <string name="cheat_remove_all">すべて削除</string>
+    <string name="cheat_remove_all_confirm">このゲームのチートをすべて削除しますか？</string>
+    <string name="cheat_delete_confirm">チート「%s」を削除しますか？</string>
+    <string name="cheat_now">現在：%1$s</string>
+    <string name="cheat_row_hint">タップで編集、長押しで削除</string>
+    <string name="game_not_found_title">ゲームが見つかりません</string>
+    <string name="game_not_found_message">ゲームファイルが見つかりません。ゲームフォルダの名前が変更されたか移動された可能性があります。\n\nゲームフォルダを選び直してから、下に引いてゲーム一覧を更新してください。</string>
+    <string name="game_dir_repick">ゲームフォルダを選択</string>
+
     <string name="phone_vibration">端末の振動</string>
 
     <string name="save_state">ステートセーブ</string>

@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">AAudio-bufferdiepte</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Diepte van de Android-audiobuffer, in apparaat-bursts. Hogere waarden overbruggen vertragingen van de emulator zonder audio-onderbrekingen, ten koste van latentie.</string>
+    <string name="es_apu_apu_aaudio_log_stats">AAudio-statistieklog</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">Logt één keer per seconde de Android-audio-callbackstatistieken (gaten, wachtrijdiepte, underruns).</string>
+    <string name="es_debug">Debug</string>
+    <string name="es_debug_cheat_dialog_test">Cheat-dialoogtest</string>
+    <string name="es_hint_debug_cheat_dialog_test">Opent het cheat-venster na een voorbeeldzoekopdracht N seconden na de start.</string>
+    <string name="es_debug_cheat_dialog_test_tab">Cheat-dialoogtest-tab</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">Tab voor cheat_dialog_test: 0 zoeken, 1 cheats.</string>
+    <string name="es_debug_cheat_test">Cheat-engine-zelftest</string>
+    <string name="es_hint_debug_cheat_test">Voert de zelftest van de cheat-engine dit aantal seconden na de start van een titel uit (0 = uit).</string>
+    <string name="es_debug_dump_guest_after">Guest-dump-vertraging</string>
+    <string name="es_hint_debug_dump_guest_after">Seconden looptijd voordat de dump wordt geactiveerd.</string>
+    <string name="es_debug_dump_guest_len">Guest-dump-lengte</string>
+    <string name="es_hint_debug_dump_guest_len">Lengte van de guest-dump.</string>
+    <string name="es_debug_dump_guest_len2">Guest-dump-lengte 2</string>
+    <string name="es_hint_debug_dump_guest_len2">Lengte van de tweede guest-dump.</string>
+    <string name="es_debug_dump_guest_va">Guest-dump-adres</string>
+    <string name="es_hint_debug_dump_guest_va">Virtueel guest-adres dat als hexdump naar het log wordt geschreven (0 = uit).</string>
+    <string name="es_debug_dump_guest_va2">Guest-dump-adres 2</string>
+    <string name="es_hint_debug_dump_guest_va2">Tweede virtueel guest-adres dat in dezelfde snapshot wordt gedumpt (0 = uit).</string>
+    <string name="es_debug_ss_boot_restore">Savestate herstellen bij start</string>
+    <string name="es_hint_debug_ss_boot_restore">Savestate-bestand dat kort na de start wordt hersteld.</string>
+    <string name="es_debug_ss_boot_restore_delay">Wachttijd herstel bij start</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">Maximale seconden na de START om het herstel opnieuw te proberen (wacht op de echte titel — eerst start de launcher-xex, herstel wordt geweigerd tot de titel-ID overeenkomt met de savestate).</string>
+    <string name="es_debug_ss_test">Savestate-zelftest</string>
+    <string name="es_hint_debug_ss_test">Slaat na N seconden automatisch op naar savestate/test.sav en herstelt 15 s later.</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc naar nul afronden</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">Rondt mulsc-producten naar nul af in plaats van naar het dichtstbijzijnde even getal. Dit verhelpt foutieve geometrie in verschillende Volition-engine-titels en mogelijk andere. Dit afrondgedrag is niet bevestigd op echte hardware, dus standaard uitgeschakeld.</string>
+    <string name="es_gpu_occlusion_query_full_counters">Occlusion-query volledige tellers</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">Regelt de emulatie in de shader van de ZFail-, StencilFail- en Total-ZPD-tellers om zowel native als op tellers gebaseerde ZPass-tests aan te vullen.\nDe meeste titels gebruiken alleen de ZPass-teller, dus dit is standaard uit omdat het doorgaans traag is en vol readback-synchronisatie zit.\nRTV/FBO benadert Total en ZFail, terwijl ROV/FSI diepte-/stenciltests in de shader gebruikt om alles te tellen zoals Xenos.</string>
+    <string name="es_gpu_occlusion_query_viz">VIZ-zichtbaarheidsquery</string>
+    <string name="es_hint_gpu_occlusion_query_viz">Schakelt VIZ_QUERY-(VIZ-)zichtbaarheidstests in voor draws met een VIZ-token. VIZ is de 360-versie van conditional rendering / predication-query\'s.\nTitels gebruiken het vooral tegen overdraw, maar het kan ook voor post-process-effecten zoals lens flares. Eenmaal ingeschakeld leveren grove occlusion-query\'s predicaten die, indien beschikbaar, niet-zichtbare draws kunnen overslaan.\nOmdat VIZ vooral een GPU-mechanisme is, wordt het meeste readback-sync vermeden. Toch kunnen VIZ en standaard occlusion-query\'s beide een merkbare straf geven met ROV en FSI, vooral gecombineerd.</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">SPIR-V RoundingModeRTE uitschakelen</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">Schakelt de RoundingModeRTE-mogelijkheid in SPIR-V-shaders uit. Schakel dit in om shader-debugging in RenderDoc toe te staan, dat deze mogelijkheid niet ondersteunt.</string>
+    <string name="es_gpu_window_offset_in_edram">Venster-offset in EDRAM toepassen</string>
+    <string name="es_hint_gpu_window_offset_in_edram">Rendert elke tile van een predicated-tiling-frame op dezelfde positie als de diepte-prepass door de venster-offset in EDRAM toe te passen in plaats van in de viewport.\nVerhelpt diepte-artefacten in de onderste tile van het scherm. Schakel uit als tiles beginnen te verschuiven of banden vormen.\nWerkt met elk render-target-pad. ROV en FSI passen het op elke tile toe omdat hun pixelshaders EDRAM direct adresseren en zijwaarts of voorbij het einde van EDRAM kunnen offsetten; RTV en FBO behouden zijwaartse offsets, en tiles die voorbij het doel zouden lopen, in de viewport.</string>
+    <string name="es_gpu_xenos_sample_positions">Xenos-sampleposities</string>
+    <string name="es_hint_gpu_xenos_sample_positions">Rasteriseert 2x- en 4x-MSAA-render-targets op de Xenos-sampleposities, zoals echte hardware, als de GPU en driver dit ondersteunen.\nGeldt alleen voor RTV/FBO — ROV/FSI-render-targets gebruiken altijd Xenos-posities omdat ze coverage veilig mappen en diepte in de shader berekenen.</string>
+    <string name="es_gpu_debug">Debug</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">Gealiaste diepte alleen-lezen</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">Bootst interlock-gedrag na door disjuncte kleur-/diepte-aliassen voor host-render-targets af te handelen, waarbij de alleen-lezen-diepte gebonden blijft wanneer kleur alleen de ongebruikte stencilbits schrijft. Kan de overhead licht verhogen doordat beide host-targets live en gebonden blijven.</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">2x-MSAA als 4x behandelen</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">Gebruikt 4x-MSAA met 2 samples in plaats van native 2x-MSAA indien beschikbaar. Voor schaalbaarheidstests op host-GPU-API\'s waar 2x niet verplicht is. MSAA heeft vergelijkbare of slechtere kwaliteit en gebruikt meer geheugen.</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">Diepte-overdracht niet-gelijk test</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">Bij het overdragen van gegevens tussen depth-render-targets, gebruikt u de "niet gelijk"-test om te voorkomen dat diepte opnieuw wordt geschreven via shader-depth-uitvoer als deze hetzelfde is als die momenteel in de depth-buffer zit in geval van round trips van de gegevens.</string>
+    <string name="es_gpu_debug_dump_shaders">Shaderdump-pad</string>
+    <string name="es_hint_gpu_debug_dump_shaders">Voor shader-debugging, pad om GPU-shaders naartoe te dumpen terwijl ze worden gecompileerd.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">VS uitvoeren op CPU voor niet-bijgesneden tekeningen</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">Voer de vertex shader uit voor draws met clipping uitgeschakeld, voornamelijk screen-space draws (zoals clears), op de CPU wanneer mogelijk om de omvang van de EDRAM die bij de draw betrokken is te schatten.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">VS uitvoeren op CPU voor PSI-backend</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Als execute_unclipped_draw_vs_on_cpu is ingeschakeld, voert u de vertex shader uit voor niet-geclipte draws op de CPU, zelfs bij gebruik van de pixel shader interlock (rasterizer-ordered view) implementatie van de render-backend op de host.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">VS uitvoeren op CPU met schaar</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Beperk het gebruik van execute_unclipped_draw_vs_on_cpu niet tot alleen niet-gescissorde draws (met de rechter- en onderkant van de scissor-rechthoek op 8192 of verder), ook al is de scissor-rechthoek aanwezig, meestal voldoende om de hoogte van het render target te schatten.</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">Lijn-lussen naar strips converteren forceren</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">Alleen voor testen van downlevel-ondersteuning voor host-graphics-API\'s, forceer CPU-conversie van line loops naar line strips, zelfs als de host line loop-primitieven native ondersteunt.</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">Quad-lijsten naar driehoekslijsten converteren forceren</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">Alleen voor testen van downlevel-ondersteuning voor host-graphics-API\'s, forceer CPU-conversie van quad lists naar quad strips, zelfs als de host quad list-primitieven native ondersteunt of via geometry shader-emulatie.</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">Driehoeksfans naar lijsten converteren forceren</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">Alleen voor testen van downlevel-ondersteuning voor host-graphics-API\'s, forceer CPU-conversie van triangle fans naar triangle lists, zelfs als de host triangle fan-primitieven native ondersteunt.</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">Gamma Renderdoel Als Unorm16</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">Wanneer de host geen 8 bits per component pixels met stuksgewijze lineaire gamma-codering direct kan schrijven met correcte blending, gebruik dan het 16-bit unsigned genormaliseerde formaat, indien ondersteund, voor conceptueel correcte 8_8_8_8_GAMMA renderdoel formaat blending in lineaire kleurruimte. Verhoogt de nauwkeurigheid voor dit formaat aanzienlijk, maar kan renderdoel kopieerkosten veroorzaken als de game schakelt tussen 8_8_8_8_GAMMA en 8_8_8_8 weergaven voor hetzelfde EDRAM-renderdoel.</string>
+    <string name="es_gpu_debug_half_pixel_offset">Half-pixelverschuiving</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">Schakel ondersteuning in voor vertex half-pixel offset (D3D9 PA_SU_VTX_CNTL PIX_CENTER). Over het algemeen zijn games zich bewust van de half-pixel offset, en dit ingeschakeld hebben is het juiste gedrag (dit uitschakelen kan post-processing aanzienlijk breken in sommige games).</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">32-bit vertex-index ondersteuning negeren</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">Alleen voor testen van downlevel-ondersteuning voor host-graphics-API\'s (alleen nuttig voor Qualcomm Adreno 4xx-niveau host-GPU-testen), forceer indirectie of pre-masking en pre-swapping van 32-bit vertex indices alsof de host alleen 24-bit indices ondersteunt.</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">MRT EDRAM naar min. vastzetten</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">Met host-render-targets, als meerdere render targets zijn gebonden, schat dan dat het EDRAM-bereik dat in een daarvan is gewijzigd niet groter is dan de afstand tussen twee render targets in de EDRAM, in plaats van de laatste de rest van de EDRAM te laten claimen.</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">Geen Stencil Wegwerpen In Overdrachtspijplijnen</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">Sla stencil bit discard over in renderdoel overdrachtspijplijnen. Kan de prestaties op sommige GPU\'s verbeteren.</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">Niet-naadloze kubuskaart</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Schakel filtering tussen cube map-gezichten nabij randen waar mogelijk uit (Vulkan met VK_EXT_non_seamless_cube_map) om het Direct3D 9-gedrag te reproduceren.</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">Primitieve cache min. indices</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">Kleinste aantal guest indices om in de cache op te slaan om later in hetzelfde frame opnieuw te proberen te gebruiken als verwerking (zoals primitief type-conversie of reset index vervanging) wordt uitgevoerd. Dit instellen op een zeer hoge waarde kan leiden tot overmatige CPU-verwerking, terwijl een zeer lage waarde kan leiden tot overmatig vergrendelen en opzoeken. Negatieve waarden schakelen caching uit.</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">SNORM16 RT volledig bereik</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">Wanneer de host alleen 16_16 en 16_16_16_16 render targets kan ondersteunen als -1...1, hernoem -32...32 naar -1...1 om het volledige mogelijke waardebereik te gebruiken, ten koste van de juistheid van multiplicatieve blending.</string>
+    <string name="es_gpu_debug_store_shaders">Shaders opslaan</string>
+    <string name="es_hint_gpu_debug_store_shaders">Sla shaders persistent op en laad ze bij het laden van games om runtime-pieken en bevriezingen te voorkomen bij het spelen van de game niet voor de eerste keer.</string>
+    <string name="es_gpu_debug_target_trace_file">Doel-tracebestand</string>
+    <string name="es_hint_gpu_debug_target_trace_file">Specificeert het te laden tracebestand.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">Textuurcache harde limiet</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">Maximaal host-textuurgeheugengebruik (in megabytes) waarboven textuur zo snel mogelijk worden vernietigd.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">Textuurcache RTT-limiet</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">Deel van het host-textuurgeheugenbudget (in megabytes) dat wordt geschaald met de huidige tekenresolutieschaal.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">Textuurcache zachte limiet</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">Maximaal host-textuurgeheugengebruik (in megabytes) waarboven oude textuur worden vernietigd.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">Textuurcache zachte levensduur</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">Seconden dat een textuur ongebruikt moet zijn om oud genoeg te worden beschouwd om te worden verwijderd als het textuurgeheugengebruik texture_cache_memory_limit_soft overschrijdt.</string>
+    <string name="es_gpu_debug_tiled_shared_memory">Getegelde Gedeelde Geheugen</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">Schakel tiled/sparse bronnen in voor efficiënte ondersteuning van grote adresruimten. Schakel uit voor compatibiliteit met grafische debuggers.</string>
+    <string name="es_gpu_debug_trace_dump_path">Trace-dump pad</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">Uitvoerpad voor gedumpte bestanden.</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">GPU-trace voorvoegsel</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">Voorvoegselpad voor GPU-tracebestanden.</string>
+    <string name="es_gpu_debug_trace_gpu_stream">GPU-stream traceren</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">Traceer alle GPU-pakketten.</string>
+    <string name="es_kernel_allow_mic_initialization">Microfooninitialisatie toestaan</string>
+    <string name="es_hint_kernel_allow_mic_initialization">Microfooninitialisatie inschakelen.\nAlleen op true zetten bij het testen van microfoongerelateerde functies.</string>
+    <string name="es_kernel_guest_scheduler">Guest-scheduler</string>
+    <string name="es_hint_kernel_guest_scheduler">Voert guest-threads uit zoals de Xbox 360-kernel: één thread per guest-CPU, hoogste prioriteit eerst, gelijke prioriteiten roteren elke 20 ms. Uit = elke guest-thread draait tegelijk op zijn eigen host-thread.</string>
+    <string name="es_kernel_sched_async_preempt">Scheduler-async-preemption</string>
+    <string name="es_hint_kernel_sched_async_preempt">Laat de guest-scheduler een thread onderbreken die vastzit in een lus zonder veilige punten wanneer hij zijn CPU moet afstaan.</string>
+    <string name="es_kernel_sched_dump_interval_ms">Scheduler-dump-interval (ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">Met de guest-scheduler: schrijft elke N milliseconden waar elke guest-thread zich bevindt (scheduler-status, kernel-object waarop hij wacht, guest-callstack, uitgevoerde guest-instructie) naar het log. 0 = uit.</string>
+    <string name="es_kernel_sched_sample_handle">Scheduler-sample-handle</string>
+    <string name="es_hint_kernel_sched_sample_handle">Met sched_dump_interval_ms: sampelt alleen de guest-thread met deze handle (zijn guest-callstack), in plaats van elke thread te dumpen.</string>
+    <string name="es_kernel_sched_starve_ms">Scheduler-starvation-boost (ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">Met de guest-scheduler: een thread die dit aantal milliseconden gereed blijft zonder zijn CPU te krijgen omdat een thread met hogere prioriteit daar blijft draaien, wordt naar de top van het dynamische prioriteitsbereik getild en zakt per tijdsslice één niveau terug naar zijn eigen prioriteit. 0 = uit.</string>
+    <string name="es_kernel_sched_trace">Scheduler-trace</string>
+    <string name="es_hint_kernel_sched_trace">Logt elke beslissing van de guest-scheduler.</string>
+    <string name="es_kernel_sched_trace_path">Scheduler-tracebestand</string>
+    <string name="es_hint_kernel_sched_trace_path">Met sched_trace: schrijft de trace in één keer naar dit bestand (het xenia-log herordent en verliest regels onder belasting) in plaats van naar het log.</string>
+    <string name="es_kernel_sched_watch">Scheduler-bewaakadressen</string>
+    <string name="es_hint_kernel_sched_watch">Met sched_dump_interval_ms: guest-adressen (hex, kommagescheiden) waarvan de eerste 64 bytes bij elke dump worden geschreven. Het moet committed geheugen zijn.</string>
+    <string name="es_kernel_sched_yield_to_lower">Afstaan aan lagere prioriteit</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">Met de guest-scheduler: NtYieldExecution en een KeDelayExecutionThread met timeout nul staan de CPU af aan de beste gereede thread, ook als diens prioriteit lager is dan die van de aanroeper, zoals op de echte console. Uit: alleen een thread met gelijke of hogere prioriteit neemt het over.</string>
+    <string name="es_logging_disassemble_pm4">PM4-pakketten disassembleren</string>
+    <string name="es_hint_logging_disassemble_pm4">Doet alleen iets in debug-builds, indien ingesteld worden alle PM4-pakketten die naar de CP worden verzonden gedisassembled en gelogd.</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">GPU-register schrijfacties loggen</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">Doet alleen iets in debug-builds, indien ingesteld wordt elke schrijfbewerking naar een gpu-register gedaan door een guest gelogd.</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">Ringbuffer-start loggen</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">Doet alleen iets in debug-builds, indien ingesteld wordt de pseudo-stacktrace gelogd van de guest-thread die de nieuwe leespositie heeft geschreven.</string>
+    <string name="font_file_path_dialog_add_hint">Aangepast lettertype toevoegen (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">Cheats</string>
+    <string name="cheat_title">Cheats</string>
+    <string name="cheat_tab_search">Zoeken</string>
+    <string name="cheat_tab_cheats">Cheats</string>
+    <string name="cheat_close">Sluiten</string>
+    <string name="cheat_col_header">Adres      Voorheen   →  Nu</string>
+    <string name="cheat_no_game">Er draait geen game</string>
+    <string-array name="cheat_types">
+        <item>Byte (u8)</item>
+        <item>2 bytes (u16)</item>
+        <item>4 bytes (u32)</item>
+        <item>8 bytes (u64)</item>
+        <item>Float (f32)</item>
+        <item>Double (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>Gelijk</item>
+        <item>Niet gelijk</item>
+        <item>Groter dan</item>
+        <item>Groter of gelijk</item>
+        <item>Kleiner dan</item>
+        <item>Kleiner of gelijk</item>
+        <item>Tussen</item>
+        <item>Gewijzigd</item>
+        <item>Ongewijzigd</item>
+        <item>Gestegen</item>
+        <item>Gedaald</item>
+        <item>Onbekende beginwaarde</item>
+    </string-array>
+    <string name="cheat_aligned">Uitgelijnd</string>
+    <string name="cheat_value">Waarde</string>
+    <string name="cheat_value_and">en</string>
+    <string name="cheat_hex_values">Hex-waarden</string>
+    <string name="cheat_range_from">Van (hex)</string>
+    <string name="cheat_range_to">Tot (hex)</string>
+    <string name="cheat_new_search">Nieuwe zoekopdracht</string>
+    <string name="cheat_next_search">Volgende zoekopdracht</string>
+    <string name="cheat_reset">Resetten</string>
+    <string name="cheat_prev">Vorige</string>
+    <string name="cheat_page_next">Volgende</string>
+    <string name="cheat_searching">Zoeken...</string>
+    <string name="cheat_invalid_value">Geen geldig getal voor dit type</string>
+    <string name="cheat_invalid_range">Het einde van het bereik moet boven het begin liggen</string>
+    <string name="cheat_invalid_address">Geen geldig hex-adres</string>
+    <string name="cheat_no_search">Nog niet gezocht - druk eerst op Nieuwe zoekopdracht</string>
+    <string name="cheat_need_history">Te veel resultaten de vorige keer om hun waarden te onthouden. Beperk ze eerst met een waardevergelijking (Gelijk, Groter dan, ...).</string>
+    <string name="cheat_invalid_search">Ongeldige zoekopdracht</string>
+    <string name="cheat_hint">Typ de waarde die je in de game ziet en druk op Nieuwe zoekopdracht. Verander die in de game, kom terug en druk op Volgende zoekopdracht. Herhaal tot er nog maar een paar adressen over zijn.</string>
+    <string name="cheat_results">%1$s resultaten in %2$d ms</string>
+    <string name="cheat_no_results">Geen resultaten meer. Druk op Resetten en start dan een nieuwe zoekopdracht.</string>
+    <string name="cheat_too_many">%1$s resultaten - te veel om te tonen. Blijf zoeken om ze te beperken.</string>
+    <string name="cheat_too_many_no_history">Te veel resultaten om te tonen of hun waarden te onthouden. Blijf zoeken met een waardevergelijking (Gelijk, Kleiner dan, ...).</string>
+    <string name="cheat_unknown_hint">Elk adres in het bereik is een kandidaat. Verander de waarde in de game en druk dan op Volgende zoekopdracht met Gewijzigd / Gestegen / Gedaald / Ongewijzigd.</string>
+    <string name="cheat_unknown_no_history">Te veel kandidaat-adressen om bij te houden. Beperk ze eerst met een waardevergelijking (Gelijk, Groter dan, ...) of een kleiner bereik.</string>
+    <string name="cheat_page">Pagina %1$d van %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">Toevoegen aan cheats (bevroren)</string>
+    <string name="cheat_result_write">Schrijf hier een waarde</string>
+    <string name="cheat_written">Geschreven</string>
+    <string name="cheat_write_failed">Schrijven mislukt - het adres is niet beschrijfbaar</string>
+    <string name="cheat_added">%1$s toegevoegd</string>
+    <string name="cheat_add">Cheat toevoegen</string>
+    <string name="cheat_edit">Cheat bewerken</string>
+    <string name="cheat_name">Naam</string>
+    <string name="cheat_address">Adres (hex)</string>
+    <string name="cheat_enabled">Ingeschakeld</string>
+    <string name="cheat_freeze">Bevriezen</string>
+    <string name="cheat_freeze_hint">Bevriezen: schrijft de waarde 20 keer per seconde. Niet bevroren: schrijft één keer bij inschakelen of wanneer de waarde verandert.</string>
+    <string name="cheat_summary">%1$d cheat(s) voor deze game</string>
+    <string name="cheat_none">Nog geen cheats opgeslagen voor deze game</string>
+    <string name="cheat_remove_all">Alles verwijderen</string>
+    <string name="cheat_remove_all_confirm">Alle cheats van deze game verwijderen?</string>
+    <string name="cheat_delete_confirm">Cheat “%s” verwijderen?</string>
+    <string name="cheat_now">nu: %1$s</string>
+    <string name="cheat_row_hint">Tik om te bewerken, houd ingedrukt om te verwijderen</string>
+    <string name="game_not_found_title">Game niet gevonden</string>
+    <string name="game_not_found_message">De gamebestanden zijn niet gevonden. De gamemap is misschien hernoemd of verplaatst.\n\nKies de gamemap opnieuw en trek dan omlaag om de gamelijst te vernieuwen.</string>
+    <string name="game_dir_repick">Gamemap kiezen</string>
+
     <string name="phone_vibration">Telefoontrilling</string>
 
     <string name="save_state">Status opslaan</string>

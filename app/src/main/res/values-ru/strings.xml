@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">Глубина буфера AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Глубина аудиобуфера Android в burst-ах устройства. Большее значение переживает замедления эмулятора без прерывания звука ценой задержки.</string>
+    <string name="es_apu_apu_aaudio_log_stats">Журнал статистики AAudio</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">Раз в секунду записывает статистику аудиоколбэков Android (пропуски, глубина очереди, underrun-ы).</string>
+    <string name="es_debug">Отладка</string>
+    <string name="es_debug_cheat_dialog_test">Тест окна читов</string>
+    <string name="es_hint_debug_cheat_dialog_test">Открывает окно читов после примерного поиска через N секунд после запуска.</string>
+    <string name="es_debug_cheat_dialog_test_tab">Вкладка теста окна читов</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">Вкладка для cheat_dialog_test: 0 поиск, 1 читы.</string>
+    <string name="es_debug_cheat_test">Самотест движка читов</string>
+    <string name="es_hint_debug_cheat_test">Запускает самотест движка читов через столько секунд после запуска тайтла (0 = выкл).</string>
+    <string name="es_debug_dump_guest_after">Задержка дампа гостя</string>
+    <string name="es_hint_debug_dump_guest_after">Секунд работы до срабатывания дампа.</string>
+    <string name="es_debug_dump_guest_len">Длина дампа гостя</string>
+    <string name="es_hint_debug_dump_guest_len">Длина дампа гостя.</string>
+    <string name="es_debug_dump_guest_len2">Длина дампа гостя 2</string>
+    <string name="es_hint_debug_dump_guest_len2">Длина второго дампа гостя.</string>
+    <string name="es_debug_dump_guest_va">Адрес дампа гостя</string>
+    <string name="es_hint_debug_dump_guest_va">Виртуальный адрес гостя, hex-дамп которого пишется в журнал (0 = выкл).</string>
+    <string name="es_debug_dump_guest_va2">Адрес дампа гостя 2</string>
+    <string name="es_hint_debug_dump_guest_va2">Второй виртуальный адрес гостя, дампящийся в том же снимке (0 = выкл).</string>
+    <string name="es_debug_ss_boot_restore">Восстановить savestate при старте</string>
+    <string name="es_hint_debug_ss_boot_restore">Файл savestate, восстанавливаемый вскоре после запуска.</string>
+    <string name="es_debug_ss_boot_restore_delay">Ожидание восстановления при старте</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">Максимум секунд после ЗАПУСКА для повторных попыток восстановления (ждёт настоящий тайтл — сначала стартует xex лаунчера, восстановление отклоняется, пока ID тайтла не совпадёт с savestate).</string>
+    <string name="es_debug_ss_test">Самотест savestate</string>
+    <string name="es_hint_debug_ss_test">Через N секунд автосохранение в savestate/test.sav, восстановление через 15 с.</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc округление к нулю</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">Округляет произведения mulsc к нулю, а не к ближайшему чётному. Исправляет неверную геометрию в нескольких тайтлах движка Volition и, возможно, других. Такое округление не подтверждено на реальном железе, поэтому по умолчанию выключено.</string>
+    <string name="es_gpu_occlusion_query_full_counters">Полные счётчики occlusion-запросов</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">Управляет эмуляцией в шейдере счётчиков ZFail, StencilFail и Total ZPD в дополнение к нативным и счётчиковым ZPass-тестам.\nБольшинство тайтлов используют только счётчик ZPass, поэтому по умолчанию выключено: обычно медленно и полно синхронизаций readback.\nRTV/FBO приближает Total и ZFail, а ROV/FSI использует тесты глубины/трафарета в шейдере, чтобы считать всё как Xenos.</string>
+    <string name="es_gpu_occlusion_query_viz">Запрос видимости VIZ</string>
+    <string name="es_hint_gpu_occlusion_query_viz">Включает тесты видимости VIZ_QUERY (VIZ) для draw-ов с токеном VIZ. VIZ — версия 360 запросов условного рендеринга / предикации.\nТайтлы используют его в основном против overdraw, но он годится и для постэффектов вроде бликов. При включении грубые occlusion-запросы дают предикаты, которые, когда доступны, могут пропускать невидимые draw-ы.\nПоскольку VIZ — преимущественно механизм GPU, большая часть синхронизаций readback избегается. И всё же VIZ и обычные occlusion-запросы могут оба давать заметный штраф на ROV и FSI, особенно вместе.</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">Отключить RoundingModeRTE SPIR-V</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">Отключает возможность RoundingModeRTE в шейдерах SPIR-V. Включите, чтобы разрешить отладку шейдеров в RenderDoc, который не поддерживает эту возможность.</string>
+    <string name="es_gpu_window_offset_in_edram">Применять смещение окна в EDRAM</string>
+    <string name="es_hint_gpu_window_offset_in_edram">Рендерит каждый тайл кадра predicated tiling в той же позиции, что и пре-пасс глубины, применяя смещение окна в EDRAM, а не во viewport.\nИсправляет артефакты глубины в нижнем тайле экрана. Отключите, если тайлы начнут смещаться или полосить.\nРаботает со всеми путями render target. ROV и FSI применяют его к каждому тайлу, так как их пиксельные шейдеры адресуют EDRAM напрямую и могут смещать вбок или за конец EDRAM; RTV и FBO сохраняют боковые смещения, а тайлы, выходящие за цель, — во viewport.</string>
+    <string name="es_gpu_xenos_sample_positions">Позиции сэмплирования Xenos</string>
+    <string name="es_hint_gpu_xenos_sample_positions">Растеризует render target-ы MSAA 2x и 4x в позициях сэмплирования Xenos, как реальное железо, если GPU и драйвер поддерживают.\nТолько для RTV/FBO — render target-ы ROV/FSI всегда используют позиции Xenos, так как безопасно отображают покрытие и считают глубину в шейдере.</string>
+    <string name="es_gpu_debug">Отладка</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">Алиасная глубина только для чтения</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">Повторяет поведение interlock, обрабатывая раздельные алиасы цвета и глубины для хостовых render target-ов, оставляя глубину только для чтения привязанной, когда цвет пишет лишь неиспользуемые биты трафарета. Может слегка увеличить накладные расходы из-за удержания обеих хостовых целей активными и привязанными.</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">Считать MSAA 2x как 4x</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">Использует MSAA 4x с 2 сэмплами вместо нативного MSAA 2x, когда доступно. Для тестов масштабируемости на хостовых GPU API, где 2x не обязателен. MSAA будет такого же или худшего качества и займёт больше памяти.</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">Тест неравенства передачи глубины</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">При передаче данных между render targets глубины использовать тест "не равно", чтобы избежать перезаписи глубины через вывод глубины шейдера, если она такая же, как текущая в буфере глубины в случае круговых поездок данных.</string>
+    <string name="es_gpu_debug_dump_shaders">Путь дампа шейдеров</string>
+    <string name="es_hint_gpu_debug_dump_shaders">Для отладки шейдеров, путь для сброса шейдеров GPU по мере их компиляции.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">Выполнять VS на CPU для необрезанных отрисовок</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">Выполнять vertex shader для рисунков с отключенным клиппингом, в основном рисунков screen-space (таких как clears), на CPU, когда это возможно, для оценки объема EDRAM, задействованного в рисунке.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Выполнять VS на CPU для бэкенда PSI</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">Если execute_unclipped_draw_vs_on_cpu включен, выполнять vertex shader для неклиппированных рисунков на CPU даже при использовании реализации pixel shader interlock (rasterizer-ordered view) render backend на хосте.</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Выполнять VS на CPU с ножницами</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">Не ограничивать использование execute_unclipped_draw_vs_on_cpu только не-scissored рисунками (с правой и нижней сторонами прямоугольника scissor на 8192 или дальше), хотя если прямоугольник scissor присутствует, обычно достаточно для оценки высоты render target.</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">Принудительно преобразовать циклы линий в полосы</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">Только для тестирования поддержки downlevel графического API хоста, принудительное преобразование CPU line loops в line strips, даже если хост нативно поддерживает примитивы line loop.</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">Принудительно преобразовать списки квадов в списки треугольников</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">Только для тестирования поддержки downlevel графического API хоста, принудительное преобразование CPU quad lists в quad strips, даже если хост нативно поддерживает примитивы quad list или через эмуляцию geometry shader.</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">Принудительно преобразовать веера треугольников в списки</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">Только для тестирования поддержки downlevel графического API хоста, принудительное преобразование CPU triangle fans в triangle lists, даже если хост нативно поддерживает примитивы triangle fan.</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">Гамма Цель Рендеринга Как Unorm16</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">Когда хост не может записывать пиксели по 8 бит на компонент с кусочно-линейной гамма-кодировкой напрямую с корректным смешиванием, используйте 16-битный беззнаковый нормализованный формат, если поддерживается, для концептуально корректного смешивания формата цели рендеринга 8_8_8_8_GAMMA в линейном цветовом пространстве. Значительно повышает точность этого формата, но может привести к затратам на копирование цели рендеринга, если игра переключается между представлениями 8_8_8_8_GAMMA и 8_8_8_8 для одной и той же цели рендеринга EDRAM.</string>
+    <string name="es_gpu_debug_half_pixel_offset">Смещение на полпикселя</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">Включить поддержку vertex half-pixel offset (D3D9 PA_SU_VTX_CNTL PIX_CENTER). Вообще игры осведомлены о half-pixel offset, и включение этого является правильным поведением (отключение этого может значительно сломать постобработку в некоторых играх).</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">Игнорировать поддержку 32-битных индексов вершин</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">Только для тестирования поддержки downlevel графического API хоста (полезно только для тестирования GPU хоста уровня Qualcomm Adreno 4xx), принудительная индирекция или предварительное маскирование и предварительная замена 32-битных индексов вершин, как если бы хост поддерживал только 24-битные индексы.</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">Зажим MRT EDRAM к минимуму</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">С render targets хоста, если привязано несколько render targets, оценивать диапазон EDRAM, модифицированный в любом из них, чтобы быть не больше расстояния между любыми двумя render targets в EDRAM, а не позволять последнему требовать остальную часть EDRAM.</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">Не Отбрасывать Стенсил В Конвейерах Передачи</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">Пропускайте отбрасывание битов стенсила в конвейерах передачи целей рендеринга. Может улучшить производительность на некоторых GPU.</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">Не бесшовная кубическая карта</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Отключить фильтрацию между гранями cube map возле краев, где возможно (Vulkan с VK_EXT_non_seamless_cube_map) для воспроизведения поведения Direct3D 9.</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">Минимальные индексы кэша примитивов</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">Наименьшее количество индексов гостя для хранения в кэше для попытки повторного использования позже в том же кадре, если выполняется обработка (такая как преобразование типа примитива или замена индекса сброса). Установка этого в очень высокое значение может привести к чрезмерной обработке CPU, в то время как очень низкое значение может привести к чрезмерной блокировке и поискам. Отрицательные значения отключают кэширование.</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">Полный диапазон SNORM16 RT</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">Когда хост может поддерживать только render targets 16_16 и 16_16_16_16 как -1...1, переотображать -32...32 в -1...1 для использования полного возможного диапазона значений, ценой корректности мультипликативного blending.</string>
+    <string name="es_gpu_debug_store_shaders">Хранить шейдеры</string>
+    <string name="es_hint_gpu_debug_store_shaders">Хранить шейдеры постоянно и загружать их при загрузке игр, чтобы избежать всплесков runtime и зависаний при игре в игру не в первый раз.</string>
+    <string name="es_gpu_debug_target_trace_file">Файл трассировки цели</string>
+    <string name="es_hint_gpu_debug_target_trace_file">Указывает файл трассировки для загрузки.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">Жесткий лимит кэша текстур</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">Максимальное использование памяти текстур хоста (в мегабайтах), выше которого текстуры будут уничтожаться как можно скорее.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">Лимит RTT кэша текстур</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">Часть бюджета памяти текстур хоста (в мегабайтах), которая будет масштабироваться текущим масштабом разрешения рисования.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">Мягкий лимит кэша текстур</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">Максимальное использование памяти текстур хоста (в мегабайтах), выше которого старые текстуры будут уничтожаться.</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">Время жизни мягкого лимита кэша текстур</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">Секунды, в течение которых текстура должна быть неиспользуемой, чтобы считаться достаточно старой для удаления, если использование памяти текстур превышает texture_cache_memory_limit_soft.</string>
+    <string name="es_gpu_debug_tiled_shared_memory">Черепичная Общая Память</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">Включите тайловые/разрежённые ресурсы для эффективной поддержки больших адресных пространств. Отключите для совместимости с графическими отладчиками.</string>
+    <string name="es_gpu_debug_trace_dump_path">Путь дампа трассировки</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">Путь вывода для выгруженных файлов.</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">Префикс трассировки GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">Путь префикса для файлов трассировки GPU.</string>
+    <string name="es_gpu_debug_trace_gpu_stream">Трассировка потока GPU</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">Трассировать все пакеты GPU.</string>
+    <string name="es_kernel_allow_mic_initialization">Разрешить инициализацию микрофона</string>
+    <string name="es_hint_kernel_allow_mic_initialization">Включить инициализацию микрофона.\nСтавьте true только при тестировании функций, связанных с микрофоном.</string>
+    <string name="es_kernel_guest_scheduler">Планировщик гостя</string>
+    <string name="es_hint_kernel_guest_scheduler">Запускает гостевые потоки как ядро Xbox 360: один поток на гостевой CPU, высший приоритет первым, равные приоритеты чередуются каждые 20 мс. Выкл = каждый гостевой поток работает на своём хостовом потоке одновременно.</string>
+    <string name="es_kernel_sched_async_preempt">Асинхронное вытеснение планировщика</string>
+    <string name="es_hint_kernel_sched_async_preempt">Позволяет планировщику гостя приостановить поток, застрявший в цикле без безопасных точек, когда тот должен отдать свой CPU.</string>
+    <string name="es_kernel_sched_dump_interval_ms">Интервал дампа планировщика (мс)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">С планировщиком гостя: каждые N миллисекунд пишет, где каждый гостевой поток (состояние планировщика, объект ядра, которого ждёт, гостевой стек вызовов, выполняемая гостевая инструкция) в журнал. 0 = выкл.</string>
+    <string name="es_kernel_sched_sample_handle">Handle сэмплирования планировщика</string>
+    <string name="es_hint_kernel_sched_sample_handle">С sched_dump_interval_ms: сэмплирует только гостевой поток с этим handle (его гостевой стек вызовов), вместо дампа всех потоков.</string>
+    <string name="es_kernel_sched_starve_ms">Буст голодания планировщика (мс)</string>
+    <string name="es_hint_kernel_sched_starve_ms">С планировщиком гостя: поток, остающийся готовым столько миллисекунд без получения CPU, потому что там работает поток с высшим приоритетом, поднимается на вершину динамического диапазона приоритетов и опускается на уровень за временной слайс до своего приоритета. 0 = выкл.</string>
+    <string name="es_kernel_sched_trace">Трассировка планировщика</string>
+    <string name="es_hint_kernel_sched_trace">Записывает каждое решение планировщика гостя.</string>
+    <string name="es_kernel_sched_trace_path">Файл трассировки планировщика</string>
+    <string name="es_hint_kernel_sched_trace_path">С sched_trace: пишет трассировку разом в этот файл (журнал xenia под нагрузкой переупорядочивает и теряет строки) вместо журнала.</string>
+    <string name="es_kernel_sched_watch">Адреса наблюдения планировщика</string>
+    <string name="es_hint_kernel_sched_watch">С sched_dump_interval_ms: гостевые адреса (hex, через запятую), первые 64 байта которых пишутся в каждом дампе. Это должна быть committed-память.</string>
+    <string name="es_kernel_sched_yield_to_lower">Уступить низшему приоритету</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">С планировщиком гостя: NtYieldExecution и KeDelayExecutionThread с нулевым таймаутом отдают CPU лучшему готовому потоку, даже если его приоритет ниже вызывающего, как на реальной консоли. Выкл: принимает только поток с равным или высшим приоритетом.</string>
+    <string name="es_logging_disassemble_pm4">Дизассемблировать пакеты PM4</string>
+    <string name="es_hint_logging_disassemble_pm4">Только что-то делает в debug сборках, если установлено, будет дизассемблировать и журналировать все пакеты PM4, отправленные в CP.</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">Журнал записи регистров GPU</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">Только что-то делает в debug сборках, если установлено, будет журналировать каждую запись в регистр gpu, сделанную гостем.</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">Журнал запуска кольцевого буфера</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">Только что-то делает в debug сборках, если установлено, будет журналировать псевдо-стектрейс потока гостя, который записал новую позицию чтения.</string>
+    <string name="font_file_path_dialog_add_hint">Добавить свой шрифт (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">Читы</string>
+    <string name="cheat_title">Читы</string>
+    <string name="cheat_tab_search">Поиск</string>
+    <string name="cheat_tab_cheats">Читы</string>
+    <string name="cheat_close">Закрыть</string>
+    <string name="cheat_col_header">Адрес      Было   →  Стало</string>
+    <string name="cheat_no_game">Игра не запущена</string>
+    <string-array name="cheat_types">
+        <item>Байт (u8)</item>
+        <item>2 байта (u16)</item>
+        <item>4 байта (u32)</item>
+        <item>8 байт (u64)</item>
+        <item>Float (f32)</item>
+        <item>Double (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>Равно</item>
+        <item>Не равно</item>
+        <item>Больше</item>
+        <item>Больше или равно</item>
+        <item>Меньше</item>
+        <item>Меньше или равно</item>
+        <item>Между</item>
+        <item>Изменилось</item>
+        <item>Не изменилось</item>
+        <item>Увеличилось</item>
+        <item>Уменьшилось</item>
+        <item>Неизвестное начальное значение</item>
+    </string-array>
+    <string name="cheat_aligned">Выровнено</string>
+    <string name="cheat_value">Значение</string>
+    <string name="cheat_value_and">и</string>
+    <string name="cheat_hex_values">Hex-значения</string>
+    <string name="cheat_range_from">От (hex)</string>
+    <string name="cheat_range_to">До (hex)</string>
+    <string name="cheat_new_search">Новый поиск</string>
+    <string name="cheat_next_search">Продолжить поиск</string>
+    <string name="cheat_reset">Сброс</string>
+    <string name="cheat_prev">Назад</string>
+    <string name="cheat_page_next">Далее</string>
+    <string name="cheat_searching">Поиск...</string>
+    <string name="cheat_invalid_value">Недопустимое число для этого типа</string>
+    <string name="cheat_invalid_range">Конец диапазона должен быть больше начала</string>
+    <string name="cheat_invalid_address">Недопустимый hex-адрес</string>
+    <string name="cheat_no_search">Поиска ещё не было - сначала нажмите Новый поиск</string>
+    <string name="cheat_need_history">В прошлый раз было слишком много результатов, чтобы запомнить их значения. Сначала сузьте их сравнением значения (Равно, Больше, ...).</string>
+    <string name="cheat_invalid_search">Недопустимый поиск</string>
+    <string name="cheat_hint">Введите значение, которое видите в игре, и нажмите Новый поиск. Измените его в игре, вернитесь и нажмите Продолжить поиск. Повторяйте, пока не останется несколько адресов.</string>
+    <string name="cheat_results">%1$s результат(ов) за %2$d мс</string>
+    <string name="cheat_no_results">Результатов не осталось. Нажмите Сброс и начните новый поиск.</string>
+    <string name="cheat_too_many">%1$s результат(ов) - слишком много для списка. Продолжайте поиск, чтобы сузить их.</string>
+    <string name="cheat_too_many_no_history">Слишком много результатов, чтобы показать их или запомнить значения. Продолжайте поиск со сравнением значения (Равно, Меньше, ...).</string>
+    <string name="cheat_unknown_hint">Каждый адрес в диапазоне - кандидат. Измените значение в игре, затем нажмите Продолжить поиск с Изменилось / Увеличилось / Уменьшилось / Не изменилось.</string>
+    <string name="cheat_unknown_no_history">Слишком много адресов-кандидатов. Сначала сузьте их сравнением значения (Равно, Больше, ...) или меньшим диапазоном.</string>
+    <string name="cheat_page">Страница %1$d из %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">Добавить в читы (заморозка)</string>
+    <string name="cheat_result_write">Записать значение сюда</string>
+    <string name="cheat_written">Записано</string>
+    <string name="cheat_write_failed">Запись не удалась - адрес недоступен для записи</string>
+    <string name="cheat_added">Добавлено %1$s</string>
+    <string name="cheat_add">Добавить чит</string>
+    <string name="cheat_edit">Изменить чит</string>
+    <string name="cheat_name">Название</string>
+    <string name="cheat_address">Адрес (hex)</string>
+    <string name="cheat_enabled">Включено</string>
+    <string name="cheat_freeze">Заморозить</string>
+    <string name="cheat_freeze_hint">Заморозка: записывает значение 20 раз в секунду. Без заморозки: запись один раз при включении или при изменении значения.</string>
+    <string name="cheat_summary">Читов для этой игры: %1$d</string>
+    <string name="cheat_none">Для этой игры ещё нет сохранённых читов</string>
+    <string name="cheat_remove_all">Удалить все</string>
+    <string name="cheat_remove_all_confirm">Удалить все читы этой игры?</string>
+    <string name="cheat_delete_confirm">Удалить чит «%s»?</string>
+    <string name="cheat_now">сейчас: %1$s</string>
+    <string name="cheat_row_hint">Нажмите для изменения, удерживайте для удаления</string>
+    <string name="game_not_found_title">Игра не найдена</string>
+    <string name="game_not_found_message">Файлы игры не найдены. Возможно, папка игры была переименована или перемещена.\n\nВыберите папку игры снова, затем потяните вниз, чтобы обновить список игр.</string>
+    <string name="game_dir_repick">Выбрать папку игры</string>
+
     <string name="phone_vibration">Вибрация телефона</string>
 
     <string name="save_state">Сохранить состояние</string>

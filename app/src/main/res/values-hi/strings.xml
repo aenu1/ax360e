@@ -1,5 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">AAudio बफ़र गहराई</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Android ऑडियो बफ़र की गहराई, डिवाइस बर्स्ट में। अधिक मान एमुलेटर की धीमी गति को ऑडियो काटे बिना सहन करता है, लेकिन विलंबता की कीमत पर।</string>
+    <string name="es_apu_apu_aaudio_log_stats">AAudio आँकड़े लॉग</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">हर सेकंड एक बार Android ऑडियो कॉलबैक आँकड़े (अंतराल, कतार गहराई, अंडररन) लॉग करता है।</string>
+    <string name="es_debug">डीबग</string>
+    <string name="es_debug_cheat_dialog_test">चीट संवाद परीक्षण</string>
+    <string name="es_hint_debug_cheat_dialog_test">लॉन्च के N सेकंड बाद एक नमूना खोज के बाद चीट विंडो खोलता है।</string>
+    <string name="es_debug_cheat_dialog_test_tab">चीट संवाद परीक्षण टैब</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">cheat_dialog_test के लिए टैब: 0 खोज, 1 चीट।</string>
+    <string name="es_debug_cheat_test">चीट इंजन स्व-परीक्षण</string>
+    <string name="es_hint_debug_cheat_test">शीर्षक लॉन्च होने के इतने सेकंड बाद चीट इंजन स्व-परीक्षण चलाता है (0 = बंद)।</string>
+    <string name="es_debug_dump_guest_after">गेस्ट डंप विलंब</string>
+    <string name="es_hint_debug_dump_guest_after">डंप ट्रिगर होने से पहले रनटाइम के सेकंड।</string>
+    <string name="es_debug_dump_guest_len">गेस्ट डंप लंबाई</string>
+    <string name="es_hint_debug_dump_guest_len">गेस्ट डंप की लंबाई।</string>
+    <string name="es_debug_dump_guest_len2">गेस्ट डंप लंबाई 2</string>
+    <string name="es_hint_debug_dump_guest_len2">दूसरे गेस्ट डंप की लंबाई।</string>
+    <string name="es_debug_dump_guest_va">गेस्ट डंप पता</string>
+    <string name="es_hint_debug_dump_guest_va">गेस्ट वर्चुअल पता जिसे लॉग में हेक्स डंप किया जाता है (0 = बंद)।</string>
+    <string name="es_debug_dump_guest_va2">गेस्ट डंप पता 2</string>
+    <string name="es_hint_debug_dump_guest_va2">उसी स्नैपशॉट में डंप किया जाने वाला दूसरा गेस्ट वर्चुअल पता (0 = बंद)।</string>
+    <string name="es_debug_ss_boot_restore">शुरुआत में सेवस्टेट पुनर्स्थापित करें</string>
+    <string name="es_hint_debug_ss_boot_restore">लॉन्च के कुछ ही बाद पुनर्स्थापित की जाने वाली सेवस्टेट फ़ाइल।</string>
+    <string name="es_debug_ss_boot_restore_delay">शुरुआत पुनर्स्थापना प्रतीक्षा</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">लॉन्च के बाद पुनर्स्थापना का पुनः प्रयास जारी रखने के अधिकतम सेकंड (असली शीर्षक की प्रतीक्षा — पहले launcher xex शुरू होता है, जब तक शीर्षक ID सेवस्टेट से मेल नहीं खाती पुनर्स्थापना अस्वीकार होती है)।</string>
+    <string name="es_debug_ss_test">सेवस्टेट स्व-परीक्षण</string>
+    <string name="es_hint_debug_ss_test">N सेकंड बाद savestate/test.sav में स्वतः सहेजता है, 15 सेकंड बाद पुनर्स्थापित करता है।</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc शून्य की ओर राउंड</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">mulsc गुणनफलों को निकटतम सम के बजाय शून्य की ओर राउंड करता है। यह कई Volition इंजन शीर्षकों और संभवतः अन्य में खराब ज्यामिति को ठीक करता है। यह राउंडिंग व्यवहार असली हार्डवेयर पर पुष्टि नहीं हुआ है, इसलिए डिफ़ॉल्ट रूप से अक्षम है।</string>
+    <string name="es_gpu_occlusion_query_full_counters">ऑक्लूज़न क्वेरी पूर्ण काउंटर</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">शेडर में ZFail, StencilFail और Total ZPD काउंटरों के अनुकरण को नियंत्रित करता है ताकि नेटिव और काउंटर-आधारित ZPass परीक्षणों का पूरक हो सके।\nअधिकांश शीर्षक केवल ZPass काउंटर उपयोग करते हैं, इसलिए यह डिफ़ॉल्ट रूप से बंद है क्योंकि यह आमतौर पर धीमा और readback सिंक से भरा होता है।\nRTV/FBO, Total और ZFail का अनुमान लगाता है, जबकि ROV/FSI सब कुछ Xenos की तरह गिनने के लिए शेडर में depth/stencil परीक्षण उपयोग करता है।</string>
+    <string name="es_gpu_occlusion_query_viz">VIZ दृश्यता क्वेरी</string>
+    <string name="es_hint_gpu_occlusion_query_viz">VIZ टोकन वाले draw के लिए VIZ_QUERY (VIZ) दृश्यता परीक्षण सक्षम करता है। VIZ, 360 का सशर्त रेंडरिंग / प्रेडिकेशन क्वेरी संस्करण है।\nशीर्षक इसे मुख्यतः overdraw से लड़ने के लिए उपयोग करते हैं, लेकिन यह lens flare जैसे पोस्ट-प्रोसेस प्रभावों के लिए भी उपयोग हो सकता है। सक्षम होने पर, मोटे ऑक्लूज़न क्वेरी प्रेडिकेट देती हैं जो उपलब्ध होने पर अदृश्य draw को छोड़ सकती हैं।\nचूँकि VIZ मुख्यतः GPU तंत्र है, अधिकांश readback सिंक से बचा जाता है। फिर भी, VIZ और मानक ऑक्लूज़न क्वेरी दोनों ROV और FSI के साथ स्पष्ट गिरावट ला सकती हैं, विशेषकर संयोजित होने पर।</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">SPIR-V RoundingModeRTE अक्षम करें</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">SPIR-V शेडरों में RoundingModeRTE क्षमता अक्षम करता है। RenderDoc में शेडर डीबगिंग की अनुमति के लिए इसे सक्षम करें, जो इस क्षमता का समर्थन नहीं करता।</string>
+    <string name="es_gpu_window_offset_in_edram">EDRAM में विंडो ऑफ़सेट लागू करें</string>
+    <string name="es_hint_gpu_window_offset_in_edram">predicated tiling फ़्रेम की हर टाइल को depth prepass के समान स्थिति पर रेंडर करता है, viewport के बजाय EDRAM में विंडो ऑफ़सेट लागू करके।\nस्क्रीन की निचली टाइल में depth आर्टिफ़ैक्ट ठीक करता है। यदि टाइलें खिसकने या पट्टियाँ बनाने लगें तो अक्षम करें।\nहर render target पथ के साथ काम करता है। ROV और FSI इसे हर टाइल पर लागू करते हैं क्योंकि उनके pixel shader सीधे EDRAM को संबोधित करते हैं और बग़ल में या EDRAM के अंत से आगे ऑफ़सेट कर सकते हैं; RTV और FBO बग़ल के ऑफ़सेट रखते हैं, और जो टाइलें लक्ष्य से आगे जातीं, viewport में।</string>
+    <string name="es_gpu_xenos_sample_positions">Xenos नमूना स्थितियाँ</string>
+    <string name="es_hint_gpu_xenos_sample_positions">यदि GPU और ड्राइवर समर्थन करें तो 2x और 4x MSAA render target को असली हार्डवेयर की तरह Xenos नमूना स्थितियों पर rasterize करता है।\nकेवल RTV/FBO पर लागू — ROV/FSI render target हमेशा Xenos स्थितियाँ उपयोग करते हैं क्योंकि वे coverage को सुरक्षित रूप से मैप करते हैं और शेडर में depth गणना करते हैं।</string>
+    <string name="es_gpu_debug">डीबग</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">उपनामित depth केवल-पठनीय</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">host render target के लिए असंयुक्त रंग और depth उपनामों को संभालकर interlock व्यवहार से मेल खाता है, जब रंग केवल अप्रयुक्त stencil बिट लिखता है तो केवल-पठनीय depth को बंधा रखता है। दोनों host target को जीवित और बंधा रखने से ओवरहेड थोड़ा बढ़ सकता है।</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">MSAA 2x को 4x मानें</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">उपलब्ध होने पर नेटिव 2x MSAA के बजाय 2 नमूनों वाला 4x MSAA उपयोग करता है। host GPU API पर स्केलेबिलिटी परीक्षण के लिए जहाँ 2x अनिवार्य नहीं। MSAA समान या बदतर गुणवत्ता का होगा और अधिक मेमोरी उपयोग करेगा।</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">गहराई स्थानांतरण समान परीक्षण नहीं</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">डेप्थ रेंडर टार्गेट के बीच डेटा स्थानांतरित करते समय, यदि डेप्थ बफर में वर्तमान वाले के समान है तो शेडर डेप्थ आउटपुट के माध्यम से लिखने को फिर से लिखने से बचने के लिए "समान नहीं" टेस्ट का उपयोग करें।</string>
+    <string name="es_gpu_debug_dump_shaders">डंप शेडर्स पथ</string>
+    <string name="es_hint_gpu_debug_dump_shaders">शेडर डिबगिंग के लिए, गेस्ट ड्रॉ के रूप में कंपाइल किए जाने पर GPU शेडर को डंप करने के लिए पथ।</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">अक्लिप्ड ड्रॉइंग के लिए CPU पर VS निष्पादित करें</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">क्लिपिंग के बिना ड्रॉ के लिए वर्टेक्स शेडर निष्पादित करें, मुख्य रूप से स्क्रीन-स्पेस ड्रॉ (जैसे क्लियर), जब संभव हो तो CPU पर EDRAM की सीमा का अनुमान लगाने के लिए शामिल हैं।</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">PSI बैकएंड के लिए CPU पर VS निष्पादित करें</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">यदि execute_unclipped_draw_vs_on_cpu सक्षम है, तो होस्ट पर रेंडर बैकएंड के पिक्सेल शेडर इंटरलॉक (रैस्टराइजर-ऑर्डर्ड व्यू) कार्यान्वयन का उपयोग करते समय भी CPU पर अनक्लिप्ड ड्रॉ के लिए वर्टेक्स शेडर निष्पादित करें।</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">कैंची के साथ CPU पर VS निष्पादित करें</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">execute_unclipped_draw_vs_on_cpu के उपयोग को केवल गैर-स्किस्ड ड्रॉ तक ही सीमित न करें (दाएं और निचले стороны скиср आयत 8192 या उससे आगे) भले ही если скиср आयत मौजूद है, तो यह आमतौर पर рендер टारगेट की ऊंचाई का अनुमान लगाने के लिए पर्याप्त होता है।</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">लाइन लूप्स को स्ट्रिप्स में बदलने के लिए बाध्य करें</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">केवल होस्ट ग्राफिक्स API डाउनलेवल समर्थन टेस्टिंग के लिए, CPU रूपांतरण को लाइन लूप्स से लाइन स्ट्रिप्स में जबरदस्त करें भले ही होस्ट लाइन लूप प्राइमिटिव का मूल रूप से समर्थन करता हो।</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">क्वाड सूचियों को त्रिभुज सूचियों में बदलने के लिए बाध्य करें</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">केवल होस्ट ग्राफिक्स API डाउनलेवल समर्थन टेस्टिंग के लिए, CPU रूपांतरण को क्वाड लिस्ट से क्वाड स्ट्रिप्स में जबरदस्त करें भले ही होस्ट क्वाड लिस्ट प्राइमिटिव का मूल रूप से या ज्यामिति शेडर एमुलेशन के माध्यम से समर्थन करता हो।</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">त्रिभुज पंखों को सूचियों में बदलने के लिए बाध्य करें</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">केवल होस्ट ग्राफिक्स API डाउनलेवल समर्थन टेस्टिंग के लिए, CPU रूपांतरण को त्रिकोण पंखों से त्रिकोण सूचियों में जबरदस्त करें भले ही होस्ट त्रिकोण पंखा प्राइमिटिव का मूल रूप से समर्थन करता हो।</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">गामा रेंडर टारगेट Unorm16 के रूप में</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">जब होस्ट 8 बिट्स प्रति घटक पिक्सेल को पीसवाइज लीनियर गामा एन्कोडिंग के साथ सीधे सही ब्लेंडिंग के साथ नहीं लिख सकता, 16-बिट अहस्ताक्षरित सामान्यीकृत प्रारूप का उपयोग करें, यदि समर्थित हो, रैखिक रंग स्थान में 8_8_8_8_GAMMA रेंडर टारगेट प्रारूप ब्लेंडिंग के लिए। इस प्रारूप के लिए सटीकता को काफी बढ़ाता है, लेकिन रेंडर टारगेट कॉपी लागत हो सकती है यदि गेम एक ही EDRAM रेंडर टारगेट के लिए 8_8_8_8_GAMMA और 8_8_8_8 दृश्यों के बीच स्विच करता है।</string>
+    <string name="es_gpu_debug_half_pixel_offset">आधा पिक्सेल ऑफसेट</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">वर्टेक्स अर्ध-पिक्सेल ऑफ़सेट (D3D9 PA_SU_VTX_CNTL PIX_CENTER) का समर्थन सक्षम करें। आम तौर पर गेम्स अर्ध-पिक्सेल ऑफ़सेट के बारे में जानते हैं, और इसे सक्षम करना सही व्यवहार है (इसे अक्षम करने से कुछ गेम्स में पोस्ट-प्रोसेसिंग काफी खराब हो सकती है)।</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">32-बिट शीर्ष सूचकांक समर्थन को अनदेखा करें</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">केवल होस्ट ग्राफिक्स API डाउनलेवल टेस्टिंग के लिए (Qualcomm Adreno 4xx-स्तर के होस्ट GPU टेस्टिंग के लिए उपयोगी), 32-बिट वर्टेक्स इंडेक्स का अप्रत्यक्ष या पूर्व-मास्किंग और पूर्व-स्वैपिंग को जबरदस्त करें जैसे कि होस्ट केवल 24-बिट इंडेक्स का समर्थन करता है।</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">MRT EDRAM को न्यूनतम तक क्लैम्प करें</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">होस्ट रेंडर टार्गेट के साथ, यदि एकाधिक रेंडर टार्गेट बाउंड हैं, तो EDRAM श्रृंखला को किसी भी दो रेंडर टार्गेट के बीच की दूरी से अधिक नहीं होने का अनुमान लगाएं, बजाय अंतिम one को EDRAM के बाकी हिस्सों का दावा करने की अनुमति देने के।</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">ट्रांसफर पाइपलाइनों में स्टेंसिल त्याग नहीं</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">रेंडर टारगेट ट्रांसफर पाइपलाइनों में स्टेंसिल बिट त्याग को छोड़ें। कुछ GPU पर प्रदर्शन में सुधार हो सकता है।</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">गैर-सीमलेस क्यूब मैप</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">Direct3D 9 व्यवहार को पुन: पेश करने के लिए जहां संभव हो किनारों के पास क्यूब मैप चेहरे के बीच फ़िल्टरिंग अक्षम करें (VK_EXT_non_seamless_cube_map के साथ Vulkan)।</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">प्राथमिक कैश न्यूनतम सूचकांक</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">उसी फ्रेम में बाद में पुन: उपयोग करने के लिए कैश में स्टोर करने के लिए गेस्ट इंडेक्स की सबसे छोटी संख्या यदि प्रोसेसिंग (जैसे प्राइमिटिव प्रकार रूपांतरण या रीसेट इंडेक्स प्रतिस्थापन) किया जाता है। इसे बहुत उच्च मान पर सेट करने से अत्यधिक CPU प्रोसेसिंग हो सकती है, जबकि बहुत कम मान से अत्यधिक लॉकिंग और लुकअप हो सकते हैं। नकारात्मक मान कैशिंग को अक्षम करते हैं।</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">SNORM16 RT पूर्ण श्रेणी</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">जब होस्ट केवल 16_16 और 16_16_16_16 रेंडर टार्गेट को -1...1 के रूप में समर्थन कर सकता है, तो गुणात्मक ब्लेंडिंग सही होने की कीमत पर -32...32 को -1...1 में रीमैप करें।</string>
+    <string name="es_gpu_debug_store_shaders">शेडर्स संग्रहीत करें</string>
+    <string name="es_hint_gpu_debug_store_shaders">शेडर को लगातार स्टोर करें और गेम खेलते समय रंटाइम स्पाइक्स और फ्रीज से बचने के लिए गेम लोड करते समय उन्हें लोड करें।</string>
+    <string name="es_gpu_debug_target_trace_file">लक्ष्य ट्रेस फ़ाइल</string>
+    <string name="es_hint_gpu_debug_target_trace_file">लोड करने के लिए ट्रेस फ़ाइल निर्दिष्ट करता है।</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">टेक्सचर कैश कठोर सीमा</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">अधिकतम होस्ट टेक्स्चर मेमोरी उपयोग (मेगाबाइट्स में) जिसके ऊपर टेक्स्चर को यथाशीघ्र नष्ट कर दिया जाएगा।</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">टेक्चर कैश RTT सीमा</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">होस्ट टेक्स्चर मेमोरी बजट का हिस्सा (मेगाबाइट्स में) जो वर्तमान ड्राइंग रिज़ॉल्यूशन स्केल द्वारा स्केल किया जाएगा।</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">टेक्सचर कैश मृदु सीमा</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">अधिकतम होस्ट टेक्स्चर मेमोरी उपयोग (मेगाबाइट्स में) जिसके ऊपर पुराने टेक्स्चर को नष्ट कर दिया जाएगा।</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">टेक्सचर कैश मृदु जीवनकाल</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">सेकंड में एक टेक्स्चर को पुराना माना जाने के लिए कितने समय तक उपयोग नहीं किया जाना चाहिए यदि टेक्स्चर मेमोरी उपयोग texture_cache_memory_limit_soft से अधिक है।</string>
+    <string name="es_gpu_debug_tiled_shared_memory">टाइल्ड साझा मेमोरी</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">कुशल बड़े पता स्थान समर्थन के लिए टाइल्ड/विरल संसाधन सक्षम करें। ग्राफिक्स डिबगर संगतता के लिए अक्षम करें।</string>
+    <string name="es_gpu_debug_trace_dump_path">ट्रेस डंप पथ</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">डंप की गई फ़ाइलों के लिए आउटपुट पथ।</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">GPU ट्रेस उपसर्ग</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">GPU ट्रेस फ़ाइलों के लिए उपसर्ग पथ।</string>
+    <string name="es_gpu_debug_trace_gpu_stream">GPU स्ट्रीम का पता लगाएँ</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">सभी GPU पैकेटों को ट्रेस करें।</string>
+    <string name="es_kernel_allow_mic_initialization">माइक प्रारंभीकरण अनुमति</string>
+    <string name="es_hint_kernel_allow_mic_initialization">माइक प्रारंभीकरण सक्षम करें।\nकेवल माइक संबंधित कार्यों के परीक्षण पर true सेट करें।</string>
+    <string name="es_kernel_guest_scheduler">गेस्ट शेड्यूलर</string>
+    <string name="es_hint_kernel_guest_scheduler">गेस्ट थ्रेड को Xbox 360 kernel की तरह चलाता है: प्रति गेस्ट CPU एक थ्रेड, उच्चतम प्राथमिकता पहले, समान प्राथमिकताएँ हर 20ms घूमती हैं। बंद = हर गेस्ट थ्रेड अपने host थ्रेड पर एक साथ चलता है।</string>
+    <string name="es_kernel_sched_async_preempt">शेड्यूलर अतुल्यकालिक प्रीएम्प्ट</string>
+    <string name="es_hint_kernel_sched_async_preempt">गेस्ट शेड्यूलर को उस थ्रेड को निलंबित करने देता है जो सुरक्षित बिंदुओं के बिना लूप में फँसा है जब उसे अपना CPU सौंपना हो।</string>
+    <string name="es_kernel_sched_dump_interval_ms">शेड्यूलर डंप अंतराल (ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">गेस्ट शेड्यूलर के साथ: हर N मिलीसेकंड हर गेस्ट थ्रेड की स्थिति (शेड्यूलर स्थिति, जिस kernel object की प्रतीक्षा है, गेस्ट कॉल स्टैक, निष्पादित गेस्ट निर्देश) लॉग में लिखता है। 0 = बंद।</string>
+    <string name="es_kernel_sched_sample_handle">शेड्यूलर नमूना हैंडल</string>
+    <string name="es_hint_kernel_sched_sample_handle">sched_dump_interval_ms के साथ: सभी थ्रेड डंप करने के बजाय केवल इस हैंडल वाले गेस्ट थ्रेड (उसका गेस्ट कॉल स्टैक) का नमूना लेता है।</string>
+    <string name="es_kernel_sched_starve_ms">शेड्यूलर भुखमरी बूस्ट (ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">गेस्ट शेड्यूलर के साथ: जो थ्रेड इतने मिलीसेकंड तक तैयार रहता है पर CPU नहीं पाता क्योंकि उच्च प्राथमिकता थ्रेड वहाँ चलता रहता है, उसे गतिशील प्राथमिकता सीमा के शीर्ष पर उठाया जाता है और प्रति टाइम स्लाइस एक स्तर अपनी प्राथमिकता तक गिरता है। 0 = बंद।</string>
+    <string name="es_kernel_sched_trace">शेड्यूलर ट्रेस</string>
+    <string name="es_hint_kernel_sched_trace">गेस्ट शेड्यूलर के हर निर्णय को लॉग करता है।</string>
+    <string name="es_kernel_sched_trace_path">शेड्यूलर ट्रेस फ़ाइल</string>
+    <string name="es_hint_kernel_sched_trace_path">sched_trace के साथ: ट्रेस को एक बार में इस फ़ाइल में लिखता है (xenia लॉग भार में पंक्तियाँ पुनः क्रमबद्ध और गिराता है) लॉग के बजाय।</string>
+    <string name="es_kernel_sched_watch">शेड्यूलर निगरानी पते</string>
+    <string name="es_hint_kernel_sched_watch">sched_dump_interval_ms के साथ: गेस्ट पते (hex, अल्पविराम से अलग) जिनके पहले 64 बाइट हर डंप में लिखे जाते हैं। ये committed मेमोरी होने चाहिए।</string>
+    <string name="es_kernel_sched_yield_to_lower">निम्न प्राथमिकता को सौंपें</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">गेस्ट शेड्यूलर के साथ: NtYieldExecution और शून्य-टाइमआउट KeDelayExecutionThread, असली कंसोल की तरह CPU सर्वश्रेष्ठ तैयार थ्रेड को सौंपते हैं भले ही उसकी प्राथमिकता कॉलर से कम हो। बंद: केवल समान या उच्च प्राथमिकता थ्रेड नियंत्रण लेता है।</string>
+    <string name="es_logging_disassemble_pm4">PM4 पैकेट्स को डिसएसेम्बल करें</string>
+    <string name="es_hint_logging_disassemble_pm4">केवल डिबग बिल्ड में कुछ करता है, यदि सेट किया गया है तो CP को भेजे गए सभी PM4 पैकेटों को डिस्असेंबल और लॉग करेगा।</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">GPU रजिस्टर लेखन को लॉग करें</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">केवल डिबग बिल्ड में कुछ करता है, यदि सेट किया गया है तो गेस्ट द्वारा किए गए gpu रजिस्टर के हर लेखन को लॉग करेगा।</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">रिंगबफर किकऑफ को लॉग करें</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">केवल डिबग बिल्ड में कुछ करता है, यदि सेट किया गया है तो नई रीड स्थिति लिखने वाले गेस्ट थ्रेड का छद्म-स्टैकट्रेस लॉग करेगा।</string>
+    <string name="font_file_path_dialog_add_hint">कस्टम फ़ॉन्ट जोड़ें (*.ttf, *.ttc, *.otf)</string>
+    <string name="cheat_menu">चीट्स</string>
+    <string name="cheat_title">चीट्स</string>
+    <string name="cheat_tab_search">खोज</string>
+    <string name="cheat_tab_cheats">चीट्स</string>
+    <string name="cheat_close">बंद करें</string>
+    <string name="cheat_col_header">पता      पहले   →  अब</string>
+    <string name="cheat_no_game">कोई गेम नहीं चल रहा है</string>
+    <string-array name="cheat_types">
+        <item>बाइट (u8)</item>
+        <item>2 बाइट (u16)</item>
+        <item>4 बाइट (u32)</item>
+        <item>8 बाइट (u64)</item>
+        <item>फ़्लोट (f32)</item>
+        <item>डबल (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>बराबर</item>
+        <item>बराबर नहीं</item>
+        <item>से बड़ा</item>
+        <item>बड़ा या बराबर</item>
+        <item>से छोटा</item>
+        <item>छोटा या बराबर</item>
+        <item>के बीच</item>
+        <item>बदला</item>
+        <item>नहीं बदला</item>
+        <item>बढ़ा</item>
+        <item>घटा</item>
+        <item>अज्ञात प्रारंभिक मान</item>
+    </string-array>
+    <string name="cheat_aligned">संरेखित</string>
+    <string name="cheat_value">मान</string>
+    <string name="cheat_value_and">और</string>
+    <string name="cheat_hex_values">हेक्स मान</string>
+    <string name="cheat_range_from">से (hex)</string>
+    <string name="cheat_range_to">तक (hex)</string>
+    <string name="cheat_new_search">नई खोज</string>
+    <string name="cheat_next_search">अगली खोज</string>
+    <string name="cheat_reset">रीसेट</string>
+    <string name="cheat_prev">पिछला</string>
+    <string name="cheat_page_next">अगला</string>
+    <string name="cheat_searching">खोज रहे हैं...</string>
+    <string name="cheat_invalid_value">इस प्रकार के लिए मान्य संख्या नहीं है</string>
+    <string name="cheat_invalid_range">रेंज का अंत उसकी शुरुआत से बड़ा होना चाहिए</string>
+    <string name="cheat_invalid_address">मान्य हेक्स पता नहीं है</string>
+    <string name="cheat_no_search">अभी कोई खोज नहीं - पहले नई खोज दबाएँ</string>
+    <string name="cheat_need_history">पिछली बार इतने अधिक परिणाम थे कि उनके मान याद नहीं रखे जा सकते। पहले मान तुलना (बराबर, से बड़ा, ...) से उन्हें सीमित करें।</string>
+    <string name="cheat_invalid_search">अमान्य खोज</string>
+    <string name="cheat_hint">गेम में दिख रहा मान टाइप करें और नई खोज दबाएँ। उसे गेम में बदलें, वापस आएँ और अगली खोज दबाएँ। तब तक दोहराएँ जब तक कुछ ही पते बचें।</string>
+    <string name="cheat_results">%2$d ms में %1$s परिणाम</string>
+    <string name="cheat_no_results">कोई परिणाम नहीं बचा। रीसेट दबाएँ, फिर नई खोज शुरू करें।</string>
+    <string name="cheat_too_many">%1$s परिणाम - सूची में दिखाने के लिए बहुत अधिक। उन्हें सीमित करने के लिए खोज जारी रखें।</string>
+    <string name="cheat_too_many_no_history">इतने अधिक परिणाम कि न दिखाए जा सकें न उनके मान याद रखे जा सकें। मान तुलना (बराबर, से छोटा, ...) से खोज जारी रखें।</string>
+    <string name="cheat_unknown_hint">रेंज का हर पता एक उम्मीदवार है। गेम में मान बदलें, फिर बदला / बढ़ा / घटा / नहीं बदला के साथ अगली खोज दबाएँ।</string>
+    <string name="cheat_unknown_no_history">ट्रैक करने के लिए बहुत अधिक उम्मीदवार पते। पहले मान तुलना (बराबर, से बड़ा, ...) या छोटी रेंज से उन्हें सीमित करें।</string>
+    <string name="cheat_page">पृष्ठ %1$d / %2$d</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">चीट्स में जोड़ें (फ़्रीज़)</string>
+    <string name="cheat_result_write">यहाँ एक मान लिखें</string>
+    <string name="cheat_written">लिखा गया</string>
+    <string name="cheat_write_failed">लिखना विफल - पता लिखने योग्य नहीं है</string>
+    <string name="cheat_added">%1$s जोड़ा गया</string>
+    <string name="cheat_add">चीट जोड़ें</string>
+    <string name="cheat_edit">चीट संपादित करें</string>
+    <string name="cheat_name">नाम</string>
+    <string name="cheat_address">पता (hex)</string>
+    <string name="cheat_enabled">सक्षम</string>
+    <string name="cheat_freeze">फ़्रीज़</string>
+    <string name="cheat_freeze_hint">फ़्रीज़: मान को हर सेकंड 20 बार लिखता रहता है। बिना फ़्रीज़: सक्षम करने पर या मान बदलने पर एक बार लिखता है।</string>
+    <string name="cheat_summary">इस गेम के लिए %1$d चीट्स</string>
+    <string name="cheat_none">इस गेम के लिए अभी कोई चीट सहेजी नहीं गई है</string>
+    <string name="cheat_remove_all">सभी हटाएँ</string>
+    <string name="cheat_remove_all_confirm">इस गेम की सभी चीट्स हटाएँ?</string>
+    <string name="cheat_delete_confirm">चीट “%s” हटाएँ?</string>
+    <string name="cheat_now">अभी: %1$s</string>
+    <string name="cheat_row_hint">संपादित करने के लिए टैप करें, हटाने के लिए देर तक दबाएँ</string>
+    <string name="game_not_found_title">गेम नहीं मिला</string>
+    <string name="game_not_found_message">गेम फ़ाइलें नहीं मिल रही हैं। हो सकता है गेम फ़ोल्डर का नाम बदल गया हो या वह हटा दिया गया हो।\n\nगेम फ़ोल्डर फिर से चुनें, फिर गेम सूची ताज़ा करने के लिए नीचे खींचें।</string>
+    <string name="game_dir_repick">गेम फ़ोल्डर चुनें</string>
+
     <string name="phone_vibration">फ़ोन कंपन</string>
 
     <string name="save_state">स्थिति सहेजें</string>

@@ -2,7 +2,7 @@
 """Generate Android settings XML from default_config.toml.
 
 Reads the TOML config and generates:
-  1. res/xml/emulator_settings.xml   - PreferenceScreen hierarchy (ALL items, no skips)
+  1. res/xml/emulator_settings.xml   - PreferenceScreen hierarchy (except SKIP_SECTIONS/SKIP_KEYS)
   2. res/values/arrays.xml           - String array resources
   3. Updates string resources in res/values/strings.xml (es_ prefixed)
   4. Updates Java key arrays in EmulatorSettings.java
@@ -24,6 +24,42 @@ CHECK_TAG = "aenu.preference.CheckBoxPreference"
 SEEK_TAG = "aenu.preference.SeekBarPreference"
 EDIT_TAG = "androidx.preference.EditTextPreference"
 
+# ── Skipped items: not shown in the settings UI ──
+# Top-level TOML sections hidden entirely (internal / developer-only).
+SKIP_SECTIONS = {
+    "Config",
+    "Debug",
+    "Profiles",
+    "Storage",
+}
+# Individual keys (full path like "CPU|break_on_start") hidden from the UI.
+SKIP_KEYS = {
+    "CPU|break_condition_gpr",
+    "CPU|break_condition_op",
+    "CPU|break_condition_truncate",
+    "CPU|break_condition_value",
+    "CPU|break_on_debugbreak",
+    "CPU|break_on_instruction",
+    "CPU|break_on_start",
+    "CPU|trace_function_coverage",
+    "CPU|trace_function_data",
+    "CPU|trace_function_data_path",
+    "CPU|trace_function_references",
+    "CPU|trace_functions",
+}
+
+
+def is_skipped(full_key):
+    """True if a config path (section, key or sub-table) must not appear in the UI."""
+    if full_key.split('|')[0] in SKIP_SECTIONS:
+        return True
+    # Also allow skipping a whole sub-tree by listing its path in SKIP_KEYS.
+    parts = full_key.split('|')
+    for i in range(1, len(parts) + 1):
+        if '|'.join(parts[:i]) in SKIP_KEYS:
+            return True
+    return False
+
 # ── gen_list: keys with predefined options ──
 # Each entry is (display_label, stored_value). If label==value, only one array needed.
 
@@ -41,47 +77,22 @@ GEN_LIST = OrderedDict([
     ("GPU|render_target_path_vulkan",       [("any","any"),("fbo","fbo"),("fsi","fsi")]),
     ("HID|hid",                             [("android","android"),("nop","nop")]),
     ("Kernel|console_type",                 [("Retail","-1"),("Development Kit","0"),("Test Kit","1")]),
-    ("Kernel|kernel_display_gamma_type",    [("linear","0"),("sRGB(CRT)","1"),("BT.709(HDTV)","2")]),
+    ("Kernel|kernel_display_gamma_type",    [("linear","0"),("sRGB(CRT)","1"),("BT.709(HDTV)","2"),("Custom (power)","3")]),
     ("Logging|log_level",                   [("error","0"),("warning","1"),("info","2"),("debug","3")]),
     ("UI|fps_overlay_position",             [("top-left","0"),("top-right","1"),("bottom-left","2"),("bottom-right","3")]),
     ("Video|avpack",                        [("PAL-60 Component (SD)","0"),("Unused","1"),("PAL-60 SCART","2"),
                                              ("480p Component (HD)","3"),("HDMI+A","4"),("PAL-60 Composite/S-Video","5"),
                                              ("VGA","6"),("TV PAL-60","7"),("HDMI","8")]),
-    ("Video|video_standard",                [("NTSC","1"),("NTSC-J","2"),("PAL-60","3")]),
-    ("Video|internal_display_resolution",   [("640x480","0"),("640x576","1"),("720x480","2"),("720x576","3"),
-                                             ("800x600","4"),("848x480","5"),("1024x768","6"),("1152x864","7"),
-                                             ("1280x720","8"),("1280x768","9"),("1280x960","10"),("1280x1024","11"),
-                                             ("1360x768","12"),("1440x900","13"),("1680x1050","14"),
-                                             ("1920x540","15"),("1920x1080","16")]),
-    ("XConfig|user_country",                [("AE","1"),("AL","2"),("AM","3"),("AR","4"),("AT","5"),("AU","6"),
-                                             ("AZ","7"),("BE","8"),("BG","9"),("BH","10"),("BN","11"),("BO","12"),
-                                             ("BR","13"),("BY","14"),("BZ","15"),("CA","16"),("CH","18"),("CL","19"),
-                                             ("CN","20"),("CO","21"),("CR","22"),("CZ","23"),("DE","24"),("DK","25"),
-                                             ("DO","26"),("DZ","27"),("EC","28"),("EE","29"),("EG","30"),("ES","31"),
-                                             ("FI","32"),("FO","33"),("FR","34"),("GB","35"),("GE","36"),("GR","37"),
-                                             ("GT","38"),("HK","39"),("HN","40"),("HR","41"),("HU","42"),("ID","43"),
-                                             ("IE","44"),("IL","45"),("IN","46"),("IQ","47"),("IR","48"),("IS","49"),
-                                             ("IT","50"),("JM","51"),("JO","52"),("JP","53"),("KE","54"),("KG","55"),
-                                             ("KR","56"),("KW","57"),("KZ","58"),("LB","59"),("LI","60"),("LT","61"),
-                                             ("LU","62"),("LV","63"),("LY","64"),("MA","65"),("MC","66"),("MK","67"),
-                                             ("MN","68"),("MO","69"),("MV","70"),("MX","71"),("MY","72"),("NI","73"),
-                                             ("NL","74"),("NO","75"),("NZ","76"),("OM","77"),("PA","78"),("PE","79"),
-                                             ("PH","80"),("PK","81"),("PL","82"),("PR","83"),("PT","84"),("PY","85"),
-                                             ("QA","86"),("RO","87"),("RU","88"),("SA","89"),("SE","90"),("SG","91"),
-                                             ("SI","92"),("SK","93"),("SV","95"),("SY","96"),("TH","97"),("TN","98"),
-                                             ("TR","99"),("TT","100"),("TW","101"),("UA","102"),("US","103"),
-                                             ("UY","104"),("UZ","105"),("VE","106"),("VN","107"),("YE","108"),("ZA","109")]),
-    ("XConfig|user_language",              [("en","1"),("ja","2"),("de","3"),("fr","4"),("es","5"),("it","6"),
-                                             ("ko","7"),("zh","8"),("pt","9"),("pl","11"),("ru","12"),("sv","13"),
-                                             ("tr","14"),("nb","15"),("nl","16"),("zh-TW","17")]),
 ])
 # ── gen_seekbar: int keys with (min, max) ──
+# NOTE: texture cache limits moved to [GPU.Debug] upstream (cvar category "GPU.Debug").
 GEN_SEEKBAR = OrderedDict([
-    ("GPU|texture_cache_memory_limit_hard", (512, 4096)),
-    ("GPU|texture_cache_memory_limit_soft", (512, 4096)),
-    ("Memory|mmap_address_high",            (2, 63)),
-    ("APU|apu_max_queued_frames",           (4, 64)),
-    ("APU|xmp_default_volume",              (0, 100)),
+    ("APU|apu_aaudio_buffer_bursts",        (1, 32)),
+    ("GPU|Debug|texture_cache_memory_limit_hard", (512, 4096)),
+    ("GPU|Debug|texture_cache_memory_limit_soft", (128, 4096)),
+    ("GPU|draw_resolution_scale_x",         (1, 7)),
+    ("GPU|draw_resolution_scale_y",         (1, 7)),
+    ("Memory|mmap_address_high",            (1, 60)),
     ("General|time_scalar",                 (1, 8)),
     ("Video|custom_internal_display_resolution_x", (0, 1920)),
     ("Video|custom_internal_display_resolution_y", (0, 1080)),
@@ -176,11 +187,16 @@ def has_separate_values(entries):
     return any(label != value for label, value in entries)
 
 
-def gen_pref_element(table_name, key_name, val, table_name_l, hint=None):
-    """Generate XML lines for a single preference element."""
-    full_key = f"{table_name}|{key_name}"
-    title_ref = f"@string/es_{table_name_l}_{key_name}"
-    summary_line = f'            app:summary="@string/es_hint_{table_name_l}_{key_name}"' if hint else None
+def res_base(full_key):
+    """Resource name base for a config path: 'GPU|Debug|key' -> 'gpu_debug_key'."""
+    return full_key.lower().replace('|', '_')
+
+
+def gen_pref_element(full_key, val, hint=None):
+    """Generate XML lines for a single preference element (full_key like 'GPU|Debug|key')."""
+    base = res_base(full_key)
+    title_ref = f"@string/es_{base}"
+    summary_line = f'            app:summary="@string/es_hint_{base}"' if hint else None
     lines = []
 
     if full_key in GEN_LIST:
@@ -188,10 +204,10 @@ def gen_pref_element(table_name, key_name, val, table_name_l, hint=None):
         sep = has_separate_values(entries)
         lines.append(f'        <{LIST_TAG} app:title="{title_ref}"')
         if sep:
-            lines.append(f'            app:entryValues="@array/es_arr_v_{table_name_l}_{key_name}"')
+            lines.append(f'            app:entryValues="@array/es_arr_v_{base}"')
         else:
-            lines.append(f'            app:entryValues="@array/es_arr_{table_name_l}_{key_name}"')
-        lines.append(f'            app:entries="@array/es_arr_{table_name_l}_{key_name}"')
+            lines.append(f'            app:entryValues="@array/es_arr_{base}"')
+        lines.append(f'            app:entries="@array/es_arr_{base}"')
         if summary_line:
             lines.append(summary_line)
         lines.append(f'            app:iconSpaceReserved="false"')
@@ -227,6 +243,32 @@ def gen_pref_element(table_name, key_name, val, table_name_l, hint=None):
     return lines
 
 
+def gen_table_lines(table_path, table, hints, indent):
+    """Generate preference lines for one TOML table, recursing into sub-tables
+    (e.g. [GPU.Debug] -> nested PreferenceScreen with keys 'GPU|Debug|key')."""
+    lines = []
+    pad = ' ' * indent
+    section_hints = hints.get(table_path.replace('|', '.'), {})
+    for key_name in table:
+        val = table[key_name]
+        full_key = f"{table_path}|{key_name}"
+        if is_skipped(full_key):
+            continue
+        if isinstance(val, dict):
+            # Nested TOML sub-table -> nested PreferenceScreen
+            base = res_base(full_key)
+            lines.append(f'{pad}    <PreferenceScreen app:title="@string/es_{base}"')
+            lines.append(f'{pad}        app:iconSpaceReserved="false"')
+            lines.append(f'{pad}        app:key="{full_key}" >')
+            lines.extend(gen_table_lines(full_key, val, hints, indent + 4))
+            lines.append(f'{pad}    </PreferenceScreen>')
+        else:
+            hint = section_hints.get(key_name)
+            for line in gen_pref_element(full_key, val, hint):
+                lines.append(pad + line[4:] if line.startswith('    ') else pad + line)
+    return lines
+
+
 def generate_emulator_settings_xml(config, hints):
     """Generate res/xml/emulator_settings.xml"""
     lines = []
@@ -239,18 +281,14 @@ def generate_emulator_settings_xml(config, hints):
         table = config[table_name]
         if not isinstance(table, dict):
             continue
-        table_name_l = table_name.lower()
-        table_hints = hints.get(table_name, {})
+        if is_skipped(table_name):
+            continue
+        base = res_base(table_name)
 
-        lines.append(f'    <PreferenceScreen app:title="@string/es_{table_name_l}"')
+        lines.append(f'    <PreferenceScreen app:title="@string/es_{base}"')
         lines.append(f'        app:iconSpaceReserved="false"')
         lines.append(f'        app:key="{table_name}" >')
-
-        for key_name in table:
-            val = table[key_name]
-            hint = table_hints.get(key_name)
-            lines.extend(gen_pref_element(table_name, key_name, val, table_name_l, hint))
-
+        lines.extend(gen_table_lines(table_name, table, hints, 4))
         lines.append(f'    </PreferenceScreen>')
 
     lines.append('</PreferenceScreen>')
@@ -269,17 +307,16 @@ def generate_arrays_xml(config):
     lines.append('<resources>')
 
     for full_key, entries in GEN_LIST.items():
-        table_name, key_name = full_key.split('|')
-        table_name_l = table_name.lower()
+        base = res_base(full_key)
         sep = has_separate_values(entries)
 
         if sep:
-            lines.append(f'    <string-array name="es_arr_v_{table_name_l}_{key_name}">')
+            lines.append(f'    <string-array name="es_arr_v_{base}">')
             for label, value in entries:
                 lines.append(f'        <item>{escape_xml(value)}</item>')
             lines.append(f'    </string-array>')
 
-        lines.append(f'    <string-array name="es_arr_{table_name_l}_{key_name}">')
+        lines.append(f'    <string-array name="es_arr_{base}">')
         for label, value in entries:
             lines.append(f'        <item>{escape_xml(label)}</item>')
         lines.append(f'    </string-array>')
@@ -365,9 +402,8 @@ def generate_strings(config, hints):
     print(f"Updated {strings_path}")
 
 
-def classify_key(table_name, key_name, val):
+def classify_key(full_key, val):
     """Classify a config key into bool/seekbar/list/edit."""
-    full_key = f"{table_name}|{key_name}"
     if full_key in GEN_LIST:
         return 'list'
     if full_key in GEN_SEEKBAR:
@@ -378,21 +414,23 @@ def classify_key(table_name, key_name, val):
 
 
 def generate_java_arrays(config):
-    """Generate Java key arrays."""
+    """Generate Java key arrays (recursing into nested tables like GPU.Debug)."""
     bool_keys = []
     int_keys = []
     string_arr_keys = []
     node_keys = []
 
-    for table_name in config:
-        table = config[table_name]
-        if not isinstance(table, dict):
-            continue
-        node_keys.append(table_name)
+    def walk(table_path, table):
+        node_keys.append(table_path)
         for key_name in table:
             val = table[key_name]
-            full_key = f"{table_name}|{key_name}"
-            cat = classify_key(table_name, key_name, val)
+            full_key = f"{table_path}|{key_name}"
+            if is_skipped(full_key):
+                continue
+            if isinstance(val, dict):
+                walk(full_key, val)
+                continue
+            cat = classify_key(full_key, val)
             if cat == 'bool':
                 bool_keys.append(full_key)
             elif cat == 'seekbar':
@@ -400,6 +438,14 @@ def generate_java_arrays(config):
             elif cat == 'list':
                 string_arr_keys.append(full_key)
             # 'edit' keys are not iterated in Java
+
+    for table_name in config:
+        table = config[table_name]
+        if not isinstance(table, dict):
+            continue
+        if is_skipped(table_name):
+            continue
+        walk(table_name, table)
 
     return bool_keys, int_keys, string_arr_keys, node_keys
 
@@ -439,6 +485,91 @@ def update_java_arrays(bool_keys, int_keys, string_arr_keys, node_keys):
     print(f"Updated {JAVA_PATH}")
 
 
+def collect_required_strings(config, hints):
+    """Collect {name: escaped_text} for all es_/es_hint_ strings the generated XML needs."""
+    required = OrderedDict()
+
+    def walk(table_path, table):
+        base = res_base(table_path)
+        required[f'es_{base}'] = escape_xml(table_path.split('|')[-1])
+        section_hints = hints.get(table_path.replace('|', '.'), {})
+        for key_name in table:
+            val = table[key_name]
+            full_key = f"{table_path}|{key_name}"
+            if is_skipped(full_key):
+                continue
+            if isinstance(val, dict):
+                walk(full_key, val)
+                continue
+            kbase = res_base(full_key)
+            required[f'es_{kbase}'] = escape_xml(convert_to_name(key_name))
+            hint = section_hints.get(key_name)
+            if hint:
+                required[f'es_hint_{kbase}'] = escape_xml_hint(hint)
+
+    for table_name in config:
+        table = config[table_name]
+        if not isinstance(table, dict):
+            continue
+        if is_skipped(table_name):
+            continue
+        walk(table_name, table)
+    return required
+
+
+def add_missing_strings(config, hints):
+    """Append only missing es_/es_hint_ strings to strings.xml.
+    Existing entries (possibly hand-tuned) are preserved byte-for-byte.
+    """
+    strings_path = os.path.join(VALUES_DIR, 'strings.xml')
+    with open(strings_path, 'r', encoding='utf-8') as f:
+        content = f.read()
+
+    existing = set(re.findall(r'name="(es_[A-Za-z0-9_]+)"', content))
+    required = collect_required_strings(config, hints)
+    missing = [(n, t) for n, t in required.items() if n not in existing]
+    if not missing:
+        print(f"strings.xml: no missing es_ strings")
+        return
+
+    idx = content.rfind('</resources>')
+    if idx == -1:
+        raise RuntimeError('strings.xml has no </resources>')
+    block = '    <!-- Auto-added setting strings -->\n'
+    for name, text in missing:
+        block += f'    <string name="{name}">{text}</string>\n'
+    content = content[:idx] + block + content[idx:]
+    with open(strings_path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(content)
+    print(f"strings.xml: added {len(missing)} missing strings")
+
+
+def validate_resources():
+    """Check that every @string/@array referenced by emulator_settings.xml exists."""
+    xml_path = os.path.join(XML_DIR, 'emulator_settings.xml')
+    with open(xml_path, encoding='utf-8') as f:
+        xml = f.read()
+    with open(os.path.join(VALUES_DIR, 'strings.xml'), encoding='utf-8') as f:
+        strings = f.read()
+    with open(os.path.join(VALUES_DIR, 'arrays.xml'), encoding='utf-8') as f:
+        arrays = f.read()
+
+    str_refs = set(re.findall(r'@string/([A-Za-z0-9_]+)', xml))
+    str_have = set(re.findall(r'<string name="([A-Za-z0-9_]+)"', strings))
+    arr_refs = set(re.findall(r'@array/([A-Za-z0-9_]+)', xml))
+    arr_have = set(re.findall(r'<string-array name="([A-Za-z0-9_]+)"', arrays))
+
+    missing_str = sorted(str_refs - str_have)
+    missing_arr = sorted(arr_refs - arr_have)
+    for name in missing_str:
+        print(f"  MISSING string: {name}")
+    for name in missing_arr:
+        print(f"  MISSING array: {name}")
+    if not missing_str and not missing_arr:
+        print("Resource validation: OK (all @string/@array references resolved)")
+    return not missing_str and not missing_arr
+
+
 def main():
     print(f"Reading {TOML_PATH}")
     with open(TOML_PATH, 'r', encoding='utf-8') as f:
@@ -457,12 +588,15 @@ def main():
     # 2. Generate arrays.xml
     generate_arrays_xml(config)
 
-    # 3. Update strings.xml
-    #generate_strings(config, hints)
+    # 3. Append missing es_/es_hint_ strings (existing entries are preserved)
+    add_missing_strings(config, hints)
 
     # 4. Update Java arrays
     bool_keys, int_keys, string_arr_keys, node_keys = generate_java_arrays(config)
     update_java_arrays(bool_keys, int_keys, string_arr_keys, node_keys)
+
+    # 5. Validate resource references
+    validate_resources()
 
     # Print summary
     print(f"\nSummary:")

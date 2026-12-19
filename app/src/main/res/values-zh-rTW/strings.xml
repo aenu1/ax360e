@@ -1,5 +1,207 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Auto-synced setting strings -->
+    <string name="es_apu_apu_aaudio_buffer_bursts">AAudio 緩衝深度</string>
+    <string name="es_hint_apu_apu_aaudio_buffer_bursts">Android 音訊緩衝深度，以裝置 burst 為單位。值越大越能在模擬器卡頓時保持聲音不斷，但延遲也更高。</string>
+    <string name="es_apu_apu_aaudio_log_stats">AAudio 統計日誌</string>
+    <string name="es_hint_apu_apu_aaudio_log_stats">每秒記錄一次 Android 音訊回呼統計（間隙、佇列深度、欠載）。</string>
+    <string name="es_debug">偵錯</string>
+    <string name="es_debug_cheat_dialog_test">金手指視窗測試</string>
+    <string name="es_hint_debug_cheat_dialog_test">啟動 N 秒後在一次範例搜尋後開啟金手指視窗。</string>
+    <string name="es_debug_cheat_dialog_test_tab">金手指視窗測試標籤頁</string>
+    <string name="es_hint_debug_cheat_dialog_test_tab">cheat_dialog_test 的標籤頁：0 搜尋，1 金手指。</string>
+    <string name="es_debug_cheat_test">金手指引擎自測</string>
+    <string name="es_hint_debug_cheat_test">遊戲啟動 N 秒後執行金手指引擎自測（0 = 關閉）。</string>
+    <string name="es_debug_dump_guest_after">客戶端傾印延遲</string>
+    <string name="es_hint_debug_dump_guest_after">執行多少秒後觸發傾印。</string>
+    <string name="es_debug_dump_guest_len">客戶端傾印長度</string>
+    <string name="es_hint_debug_dump_guest_len">客戶端傾印的長度。</string>
+    <string name="es_debug_dump_guest_len2">客戶端傾印長度 2</string>
+    <string name="es_hint_debug_dump_guest_len2">第二段客戶端傾印的長度。</string>
+    <string name="es_debug_dump_guest_va">客戶端傾印位址</string>
+    <string name="es_hint_debug_dump_guest_va">要以十六進位傾印到日誌的客戶端虛擬位址（0 = 關閉）。</string>
+    <string name="es_debug_dump_guest_va2">客戶端傾印位址 2</string>
+    <string name="es_hint_debug_dump_guest_va2">在同一快照中傾印的第二個客戶端虛擬位址（0 = 關閉）。</string>
+    <string name="es_debug_ss_boot_restore">啟動即恢復即時存檔</string>
+    <string name="es_hint_debug_ss_boot_restore">啟動後不久要恢復的即時存檔檔案。</string>
+    <string name="es_debug_ss_boot_restore_delay">啟動恢復等待秒數</string>
+    <string name="es_hint_debug_ss_boot_restore_delay">啟動後持續重試恢復的最長秒數（等待真正的遊戲——先啟動的是 launcher xex，標題 ID 與存檔不符時拒絕恢復）。</string>
+    <string name="es_debug_ss_test">即時存檔自測</string>
+    <string name="es_hint_debug_ss_test">N 秒後自動儲存到 savestate/test.sav，15 秒後恢復。</string>
+    <string name="es_gpu_mulsc_round_toward_zero">Mulsc 向零捨入</string>
+    <string name="es_hint_gpu_mulsc_round_toward_zero">mulsc 乘積向零捨入而非捨入到偶數。可修復多個 Volition 引擎遊戲及其他遊戲的幾何錯誤。該捨入行為未在真實硬體上確認，因此預設關閉。</string>
+    <string name="es_gpu_occlusion_query_full_counters">遮擋查詢完整計數器</string>
+    <string name="es_hint_gpu_occlusion_query_full_counters">控制在著色器內模擬 ZFail、StencilFail 和 Total ZPD 計數器，補充原生及基於計數器的 ZPass 測試。\n大多數遊戲只用 ZPass 計數器，且該功能通常較慢並伴隨大量回讀同步，因此預設關閉。\nRTV/FBO 近似 Total 和 ZFail，ROV/FSI 則在著色器內用深度/模板測試像 Xenos 一樣統計全部。</string>
+    <string name="es_gpu_occlusion_query_viz">VIZ 可見性查詢</string>
+    <string name="es_hint_gpu_occlusion_query_viz">為帶 VIZ 標記的繪製啟用 VIZ_QUERY（VIZ）可見性測試。VIZ 是 360 版的條件渲染/預測查詢。\n遊戲主要用它減少過度繪製，也可用於鏡頭光暈等後處理效果。啟用後粗略遮擋查詢提供預測值，可用時跳過不可見的繪製。\nVIZ 主要由 GPU 完成，可避免大部分回讀同步；但 VIZ 與普通遮擋查詢在 ROV 和 FSI 下都可能帶來明顯效能損失，兩者同時啟用時尤甚。</string>
+    <string name="es_gpu_spirv_disable_rounding_mode_rte">停用 SPIR-V RoundingModeRTE</string>
+    <string name="es_hint_gpu_spirv_disable_rounding_mode_rte">停用 SPIR-V 著色器中的 RoundingModeRTE 能力。啟用此項可在不支援該能力的 RenderDoc 中偵錯著色器。</string>
+    <string name="es_gpu_window_offset_in_edram">視窗偏移在 EDRAM 內套用</string>
+    <string name="es_hint_gpu_window_offset_in_edram">對預測分塊渲染的每一塊，在 EDRAM 而非視口中套用視窗偏移，使其與深度預渲染位置一致。\n可修復螢幕底部分塊的深度偽影；若分塊開始錯位或出現條帶請關閉。\n適用於所有渲染目標路徑：ROV/FSI 對每塊套用（其像素著色器直接定址 EDRAM，可橫向偏移甚至超出 EDRAM 末端），RTV/FBO 保留橫向偏移，超出目標範圍的分塊則在視口中偏移。</string>
+    <string name="es_gpu_xenos_sample_positions">Xenos 取樣位置</string>
+    <string name="es_hint_gpu_xenos_sample_positions">在 GPU 和驅動支援時，以真實硬體的 Xenos 取樣位置光柵化 2x/4x MSAA 渲染目標。\n僅適用於 RTV/FBO——ROV/FSI 渲染目標始終使用 Xenos 位置，因為它們在著色器內安全地映射覆蓋率並計算深度。</string>
+    <string name="es_gpu_debug">偵錯</string>
+    <string name="es_gpu_debug_aliased_depth_read_only">別名深度唯讀</string>
+    <string name="es_hint_gpu_debug_aliased_depth_read_only">透過處理主機渲染目標上互不重疊的顏色/深度別名來匹配 interlock 行為：當顏色只寫入未使用的模板位元時保持唯讀深度綁定。保持兩個主機目標同時存活並綁定可能略微增加開銷。</string>
+    <string name="es_gpu_debug_debug_msaa_2x_as_4x">2x MSAA 按 4x 處理</string>
+    <string name="es_hint_gpu_debug_debug_msaa_2x_as_4x">在可用時用 4x MSAA（2 個取樣）代替原生 2x MSAA。用於 2x 非強制的主機 GPU API 上的可擴展性測試。MSAA 品質相近或更差，且佔用更多記憶體。</string>
+    <string name="es_gpu_debug_depth_transfer_not_equal_test">深度傳輸不等測試</string>
+    <string name="es_hint_gpu_debug_depth_transfer_not_equal_test">在深度渲染目標之間傳輸資料時，使用"不相等"測試，以避免在資料的往返情況下，如果深度緩衝區中的當前深度相同，則通過著色器深度輸出重新寫入深度。</string>
+    <string name="es_gpu_debug_dump_shaders">傾印著色器路徑</string>
+    <string name="es_hint_gpu_debug_dump_shaders">用於著色器除錯，路徑用於在編譯時轉儲 GPU 著色器。</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu">在 CPU 上執行 VS 以進行未裁剪繪製</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu">在可能時在 CPU 上執行禁用裁剪的繪製的頂點著色器，主要是螢幕空間繪製（如清除），以估計繪製中涉及的 EDRAM 範圍。</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">在 CPU 上執行 VS 以用於 PSI 後端</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_for_psi_render_backend">如果啟用了 execute_unclipped_draw_vs_on_cpu，即使在使用主機上的主機渲染後端像素著色器交錯（光柵器有序視圖）實現時，也在 CPU 上執行未裁剪繪製的頂點著色器。</string>
+    <string name="es_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">在 CPU 上執行 VS 並使用剪刀</string>
+    <string name="es_hint_gpu_debug_execute_unclipped_draw_vs_on_cpu_with_scissor">不要將 execute_unclipped_draw_vs_on_cpu 的使用限制為非剪刀繪製（剪刀矩形的右側和底部在 8192 或更遠），即使存在剪刀矩形，它通常足以估計渲染目标的高度。</string>
+    <string name="es_gpu_debug_force_convert_line_loops_to_strips">強制轉換線迴圈為條帶</string>
+    <string name="es_hint_gpu_debug_force_convert_line_loops_to_strips">僅用於主機圖形 API 降級支援測試，強制 CPU 將線迴圈轉換為線條帶，即使主機原生支援線迴圈圖元。</string>
+    <string name="es_gpu_debug_force_convert_quad_lists_to_triangle_lists">強制轉換四邊形列表為三角形列表</string>
+    <string name="es_hint_gpu_debug_force_convert_quad_lists_to_triangle_lists">僅用於主機圖形 API 降級支援測試，強制 CPU 將四邊形列表轉換為四邊形條帶，即使主機原生支援或通过幾何著色器模擬支援四邊形列表圖元。</string>
+    <string name="es_gpu_debug_force_convert_triangle_fans_to_lists">強制轉換三角形扇形為列表</string>
+    <string name="es_hint_gpu_debug_force_convert_triangle_fans_to_lists">僅用於主機圖形 API 降級支援測試，強制 CPU 將三角形扇形轉換為三角形列表，即使主機原生支援三角形扇形圖元。</string>
+    <string name="es_gpu_debug_gamma_render_target_as_unorm16">Gamma 渲染目標作為 Unorm16</string>
+    <string name="es_hint_gpu_debug_gamma_render_target_as_unorm16">當主機無法以正確的混合直接寫入具有分段線性伽馬編碼的每元件 8 位元像素時，如果支援，請使用 16 位元無符號正規化格式，以在線性色彩空間中實現概念上正確的 8_8_8_8_GAMMA 渲染目標格式混合。這大大提高了此格式的準確性，但如果遊戲對同一 EDRAM 渲染目標在 8_8_8_8_GAMMA 和 8_8_8_8 檢視之間切換，可能會導致渲染目標複製成本。</string>
+    <string name="es_gpu_debug_half_pixel_offset">半像素偏移</string>
+    <string name="es_hint_gpu_debug_half_pixel_offset">啟用頂點半像素偏移支援（D3D9 PA_SU_VTX_CNTL PIX_CENTER）。通常遊戲都知道半像素偏移，啟用這是正確的行為（停用這可能會在某些遊戲中嚴重破壞後處理）。</string>
+    <string name="es_gpu_debug_ignore_32bit_vertex_index_support">忽略 32 位元頂點索引支援</string>
+    <string name="es_hint_gpu_debug_ignore_32bit_vertex_index_support">僅用於主機圖形 API 降級測試（僅用於高通 Adreno 4xx 級主機 GPU 測試），強制間接或預掩碼和預交換 32 位頂點索引，就像主機只支援 24 位索引一樣。</string>
+    <string name="es_gpu_debug_mrt_edram_used_range_clamp_to_min">MRT EDRAM 夾緊到最小值</string>
+    <string name="es_hint_gpu_debug_mrt_edram_used_range_clamp_to_min">使用主機渲染目标時，如果綁定了多個渲染目标，估計在任何渲染目标中修改的 EDRAM 範圍不大於 EDRAM 中任何兩個渲染目标之間的距離，而不是允許最後一個聲明 EDRAM 的其餘部分。</string>
+    <string name="es_gpu_debug_no_discard_stencil_in_transfer_pipelines">傳輸管線中不丟棄模板</string>
+    <string name="es_hint_gpu_debug_no_discard_stencil_in_transfer_pipelines">在渲染目標傳輸管線中跳過模板位元丟棄。可能提高某些 GPU 上的效能。</string>
+    <string name="es_gpu_debug_non_seamless_cube_map">非無縫立方体贴圖</string>
+    <string name="es_hint_gpu_debug_non_seamless_cube_map">在可能的情況下禁用立方體貼圖面邊緣附近的過濾（Vulkan 與 VK_EXT_non_seamless_cube_map）以重現 Direct3D 9 行為。</string>
+    <string name="es_gpu_debug_primitive_processor_cache_min_indices">圖元快取最小索引</string>
+    <string name="es_hint_gpu_debug_primitive_processor_cache_min_indices">要在快取中儲存的最小訪客索引數量，以便稍後在同一幀中嘗試重用，如果執行處理（如圖元類型轉換或重置索引替換）。將此值設定為非常高可能會導致過度的 CPU 處理，而非常低的值可能會導致過多的鎖定和查找。負值停用快取。</string>
+    <string name="es_gpu_debug_snorm16_render_target_full_range">SNORM16 RT 全範圍</string>
+    <string name="es_hint_gpu_debug_snorm16_render_target_full_range">當主機只能支援 16_16 和 16_16_16_16 渲染目标為 -1...1 時，重新映射 -32...32 到 -1...1 以使用可能的完整值範圍，以犧牲乘法混合正確性為代價。</string>
+    <string name="es_gpu_debug_store_shaders">儲存著色器</string>
+    <string name="es_hint_gpu_debug_store_shaders">持久儲存著色器並在載入遊戲時載入它們，以避免在多次玩遊戲時的執行時峰值和凍結。</string>
+    <string name="es_gpu_debug_target_trace_file">目標追蹤檔案</string>
+    <string name="es_hint_gpu_debug_target_trace_file">指定要載入的追蹤檔案。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_hard">紋理快取硬限制</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_hard">超過此限制時將盡快銷毀紋理的最大主機紋理記憶體使用量（以兆字节為單位）。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_render_to_texture">紋理快取 RTT 限制</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_render_to_texture">將根據當前繪製解析度縮放的主機紋理記憶體預算的一部分（以兆字节為單位）。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft">紋理快取軟限制</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft">超過此限制時將銷毀舊紋理的最大主機紋理記憶體使用量（以兆字节為單位）。</string>
+    <string name="es_gpu_debug_texture_cache_memory_limit_soft_lifetime">紋理快取軟限制生命週期</string>
+    <string name="es_hint_gpu_debug_texture_cache_memory_limit_soft_lifetime">如果紋理記憶體使用量超過 texture_cache_memory_limit_soft，紋理應未使用多少秒才能被視為足夠舊以被刪除。</string>
+    <string name="es_gpu_debug_tiled_shared_memory">分塊共用記憶體</string>
+    <string name="es_hint_gpu_debug_tiled_shared_memory">啟用分塊/稀疏資源以高效支援大位址空間。為相容圖形除錯器請停用。</string>
+    <string name="es_gpu_debug_trace_dump_path">追蹤傾印路徑</string>
+    <string name="es_hint_gpu_debug_trace_dump_path">匯出檔案的輸出路徑。</string>
+    <string name="es_gpu_debug_trace_gpu_prefix">GPU 追蹤前綴</string>
+    <string name="es_hint_gpu_debug_trace_gpu_prefix">GPU 跟蹤檔案的字首路徑。</string>
+    <string name="es_gpu_debug_trace_gpu_stream">追蹤 GPU 資料流</string>
+    <string name="es_hint_gpu_debug_trace_gpu_stream">跟蹤所有 GPU 封包。</string>
+    <string name="es_kernel_allow_mic_initialization">允許麥克風初始化</string>
+    <string name="es_hint_kernel_allow_mic_initialization">啟用麥克風初始化。\n僅在測試麥克風相關功能時設為 true。</string>
+    <string name="es_kernel_guest_scheduler">客戶端排程器</string>
+    <string name="es_hint_kernel_guest_scheduler">以 Xbox 360 核心的方式執行客戶端執行緒：每個客戶端 CPU 一個執行緒，高優先級優先，同優先級每 20ms 輪轉。關閉則每個客戶端執行緒各自佔用一個主機執行緒同時執行。</string>
+    <string name="es_kernel_sched_async_preempt">排程器非同步搶佔</string>
+    <string name="es_hint_kernel_sched_async_preempt">允許客戶端排程器在必須交出 CPU 時，搶佔卡在無安全點迴圈中的執行緒。</string>
+    <string name="es_kernel_sched_dump_interval_ms">排程器傾印間隔(ms)</string>
+    <string name="es_hint_kernel_sched_dump_interval_ms">客戶端排程器下：每 N 毫秒把每個客戶端執行緒的狀態（排程器狀態、等待的核心物件、客戶端呼叫堆疊、正在執行的客戶端指令）寫入日誌。0 = 關閉。</string>
+    <string name="es_kernel_sched_sample_handle">排程器取樣控制代碼</string>
+    <string name="es_hint_kernel_sched_sample_handle">配合 sched_dump_interval_ms：只取樣該控制代碼的客戶端執行緒（其客戶端呼叫堆疊），而不是傾印所有執行緒。</string>
+    <string name="es_kernel_sched_starve_ms">排程器飢餓提升(ms)</string>
+    <string name="es_hint_kernel_sched_starve_ms">客戶端排程器下：執行緒因高優先級執行緒持續佔用 CPU 而保持就緒這麼多毫秒後，被提升到動態優先級範圍頂端，之後每個時間片回落一級直到自身優先級。0 = 關閉。</string>
+    <string name="es_kernel_sched_trace">排程器追蹤日誌</string>
+    <string name="es_hint_kernel_sched_trace">記錄客戶端排程器的每次決策。</string>
+    <string name="es_kernel_sched_trace_path">排程器追蹤檔案</string>
+    <string name="es_hint_kernel_sched_trace_path">配合 sched_trace：把追蹤一次性寫入該檔案（xenia 日誌在高負載下會亂序並丟行），而不是寫入日誌。</string>
+    <string name="es_kernel_sched_watch">排程器監視位址</string>
+    <string name="es_hint_kernel_sched_watch">配合 sched_dump_interval_ms：每次傾印時寫出這些客戶端位址（十六進位，逗號分隔）的前 64 位元組。必須是已提交的記憶體。</string>
+    <string name="es_kernel_sched_yield_to_lower">讓出給低優先級執行緒</string>
+    <string name="es_hint_kernel_sched_yield_to_lower">客戶端排程器下：NtYieldExecution 和零超時的 KeDelayExecutionThread 像真實主機一樣把 CPU 交給最佳就緒執行緒，即使其優先級低於呼叫者。關閉時只有同級或更高優先級的執行緒接管。</string>
+    <string name="es_logging_disassemble_pm4">反組譯 PM4 封包</string>
+    <string name="es_hint_logging_disassemble_pm4">僅在除錯版本中有用，如果設定，將反組譯並記錄所有發送到 CP 的 PM4 封包。</string>
+    <string name="es_logging_log_guest_driven_gpu_register_written_values">記錄 GPU 暫存器寫入</string>
+    <string name="es_hint_logging_log_guest_driven_gpu_register_written_values">僅在除錯版本中有用，如果設定，將記錄訪客對 gpu 暫存器的每次寫入。</string>
+    <string name="es_logging_log_ringbuffer_kickoff_initiator_bts">記錄環形緩衝區啟動</string>
+    <string name="es_hint_logging_log_ringbuffer_kickoff_initiator_bts">僅在除錯版本中有用，如果設定，將記錄寫入新讀取位置的訪客執行緒的偽堆疊跟蹤。</string>
+    <string name="cheat_menu">金手指</string>
+    <string name="cheat_title">金手指</string>
+    <string name="cheat_tab_search">搜尋</string>
+    <string name="cheat_tab_cheats">金手指列表</string>
+    <string name="cheat_close">關閉</string>
+    <string name="cheat_col_header">位址          原值   →  現值</string>
+    <string name="cheat_no_game">沒有正在執行的遊戲</string>
+    <string-array name="cheat_types">
+        <item>位元組 (u8)</item>
+        <item>2 位元組 (u16)</item>
+        <item>4 位元組 (u32)</item>
+        <item>8 位元組 (u64)</item>
+        <item>單精度浮點 (f32)</item>
+        <item>雙精度浮點 (f64)</item>
+    </string-array>
+    <string-array name="cheat_ops">
+        <item>等於</item>
+        <item>不等於</item>
+        <item>大於</item>
+        <item>大於等於</item>
+        <item>小於</item>
+        <item>小於等於</item>
+        <item>介於</item>
+        <item>變動了</item>
+        <item>沒變</item>
+        <item>變大了</item>
+        <item>變小了</item>
+        <item>未知初始值</item>
+    </string-array>
+    <string name="cheat_aligned">對齊</string>
+    <string name="cheat_value">數值</string>
+    <string name="cheat_value_and">到</string>
+    <string name="cheat_hex_values">十六進位顯示</string>
+    <string name="cheat_range_from">起始位址 (hex)</string>
+    <string name="cheat_range_to">結束位址 (hex)</string>
+    <string name="cheat_new_search">新搜尋</string>
+    <string name="cheat_next_search">繼續搜尋</string>
+    <string name="cheat_reset">重設</string>
+    <string name="cheat_prev">上一頁</string>
+    <string name="cheat_page_next">下一頁</string>
+    <string name="cheat_searching">搜尋中...</string>
+    <string name="cheat_invalid_value">這個類型下不是合法的數值</string>
+    <string name="cheat_invalid_range">結束位址要大於起始位址</string>
+    <string name="cheat_invalid_address">不是合法的十六進位位址</string>
+    <string name="cheat_no_search">還沒有搜尋過，請先點「新搜尋」</string>
+    <string name="cheat_need_history">上次結果太多，記不住每個位址原來的值。請先用數值比較（等於、大於……）把範圍縮小。</string>
+    <string name="cheat_invalid_search">無效的搜尋</string>
+    <string name="cheat_hint">輸入遊戲裡看到的數值，點「新搜尋」；回遊戲讓數值變化，再回來點「繼續搜尋」，重複幾次就能鎖定位址。</string>
+    <string name="cheat_results">%1$s 個結果，耗時 %2$d 毫秒</string>
+    <string name="cheat_no_results">沒有結果了。點「重設」後重新搜尋。</string>
+    <string name="cheat_too_many">%1$s 個結果，太多列不出來。繼續搜尋把它縮小。</string>
+    <string name="cheat_too_many_no_history">結果太多，列不出來也記不住原來的值。請用數值比較（等於、小於……）繼續搜尋。</string>
+    <string name="cheat_unknown_hint">範圍內每個位址都是候選。回遊戲讓數值變化，再用「變動了 / 變大了 / 變小了 / 沒變」繼續搜尋。</string>
+    <string name="cheat_unknown_no_history">候選位址太多，記不住。請先用數值比較（等於、大於……）或更小的位址範圍縮小。</string>
+    <string name="cheat_page">第 %1$d / %2$d 頁</string>
+    <string name="cheat_unreadable">-</string>
+    <string name="cheat_result_add">加入金手指（鎖定）</string>
+    <string name="cheat_result_write">在這裡寫入數值</string>
+    <string name="cheat_written">已寫入</string>
+    <string name="cheat_write_failed">寫入失敗：這個位址不可寫</string>
+    <string name="cheat_added">已新增 %1$s</string>
+    <string name="cheat_add">新增金手指</string>
+    <string name="cheat_edit">編輯金手指</string>
+    <string name="cheat_name">名稱</string>
+    <string name="cheat_address">位址 (hex)</string>
+    <string name="cheat_enabled">啟用</string>
+    <string name="cheat_freeze">鎖定</string>
+    <string name="cheat_freeze_hint">鎖定：每秒寫 20 次，保持數值不變。不鎖定：只在啟用時或數值被更動時寫一次。</string>
+    <string name="cheat_summary">這個遊戲有 %1$d 條金手指</string>
+    <string name="cheat_none">這個遊戲還沒有儲存金手指</string>
+    <string name="cheat_remove_all">全部刪除</string>
+    <string name="cheat_remove_all_confirm">刪除這個遊戲的全部金手指？</string>
+    <string name="cheat_delete_confirm">刪除金手指「%s」？</string>
+    <string name="cheat_now">目前：%1$s</string>
+    <string name="cheat_row_hint">點按編輯，長按刪除</string>
+    <string name="game_not_found_title">找不到遊戲檔案</string>
+    <string name="game_not_found_message">找不到遊戲檔案了，遊戲目錄可能被改名或移動。\n\n請重新選擇遊戲目錄，然後下拉重新整理遊戲列表。</string>
+    <string name="game_dir_repick">重新選擇遊戲目錄</string>
+
 
     <string name="phone_vibration">設備模擬手柄震動</string>
 
@@ -200,6 +402,7 @@
     <string name="es_storage_force_mount_devkit">強制掛載 Devkit</string>
     <string name="es_storage_mount_memory_unit">掛載儲存單元</string>
     <string name="es_ui_custom_font_path">自訂字型路徑</string>
+    <string name="font_file_path_dialog_add_hint">新增自訂字型 (*.ttf, *.ttc, *.otf)</string>
 
     <string name="_default">預設</string>
     <string name="driver_library_path_dialog_add_hint">新增自訂驅動程式 (*.zip)</string>
