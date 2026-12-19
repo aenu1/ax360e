@@ -77,6 +77,12 @@ public class AboutActivity extends AppCompatActivity {
                 + " *同步xenia canary的更新\n"
                 + " *部分修正与优化\n"
                 +"1.21(2026-11-29)\n"
+                + " *部分修正与优化\n"
+                +"1.22(2026-12-19)\n"
+                + " *完善线程调度\n"
+                + " *修复文件读取\n"
+                + " *完善XTimer\n"
+                + " *添加作弊功能（金手指）\n"
                 + " *部分修正与优化\n";
 
         return log;
